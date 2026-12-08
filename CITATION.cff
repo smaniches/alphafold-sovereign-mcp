@@ -51,8 +51,8 @@ keywords:
   - MONDO
   - drug-discovery
   - clinical-research
-version: "1.6.0"  # x-release-please-version
-date-released: "2026-11-11"  # x-release-please-date
+version: "1.6.1"  # x-release-please-version
+date-released: "2026-12-08"  # x-release-please-date
 references:
   - type: software
     title: "AlphaFold Protein Structure Database"
