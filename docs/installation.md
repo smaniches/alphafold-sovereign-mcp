@@ -98,3 +98,31 @@ same way:
 ```bash
 ALPHAFOLD_OFFLINE=1 alphafold-sovereign-mcp
 ```
+
+## Excluding a source
+
+Set `ALPHAFOLD_DISABLE_SOURCES=disgenet` to refuse every request to
+DisGeNET before an HTTP client is created for it, whether or not a
+`DISGENET_API_KEY` is configured. `disgenet` is the one source that can be
+named today. The server does not start on any other value, so a misspelt
+name is never read as an exclusion.
+
+```bash
+ALPHAFOLD_DISABLE_SOURCES=disgenet alphafold-sovereign-mcp
+```
+
+`generate_variant_clinical_report` and `synthesize_protein_dossier`, the
+two tools that use DisGeNET, then report
+`data_sources_status.disgenet: "disabled"`, hold no DisGeNET data, and
+leave DisGeNET out of `data_sources` and the provenance stamp.
+
+Without the setting, DisGeNET is queried only when `DISGENET_API_KEY` is
+set. With no key the same two tools report `skipped_no_api_key` and send
+nothing to DisGeNET.
+
+A DisGeNET key is tied to a DisGeNET licence. Its publisher states that
+the free academic licence covers non-commercial use only and that a
+company needs a commercial licence
+([DISGENET support article](https://support.disgenet.com/support/solutions/articles/202000087487-do-i-need-a-commercial-license-can-i-use-disgenet-data-in-my-product-),
+read 2026-12-11). This setting does not assess the terms of any other
+source.

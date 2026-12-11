@@ -373,6 +373,61 @@ for any task is a research question.
 
 ---
 
+## L13 — DisGeNET: licence terms, and a client not checked against the live API
+
+**Module:** `src/alphafold_sovereign/clients/disgenet.py`, used by
+`generate_variant_clinical_report` and `synthesize_protein_dossier` in
+`src/alphafold_sovereign/tools/precision_medicine.py`.
+
+**Description:** Two separate points.
+
+*Terms.* A DisGeNET API key is tied to a DisGeNET licence. The publisher
+states that the free academic licence covers non-commercial use only and
+that a company needs a commercial licence to use DisGeNET in any capacity
+([DISGENET support article](https://support.disgenet.com/support/solutions/articles/202000087487-do-i-need-a-commercial-license-can-i-use-disgenet-data-in-my-product-),
+read 2026-12-11). The server cannot tell which licence stands behind a key.
+
+*Client.* No test in this repository queries DisGeNET; every test mocks it,
+and no response of the live API is recorded here. The client sends the key
+as an `api_key` query parameter to `/api/v1/gda/gene` and reads snake-case
+fields (`disease_name`, `disease_id`, `n_pmids`). Two independent
+open-source clients of `api.disgenet.com`, read on 2026-12-11, do neither:
+[ToolUniverse's `disgenet_tool`](https://zitniklab.hms.harvard.edu/ToolUniverse/_modules/tooluniverse/disgenet_tool.html)
+and
+[pyBiodatafuse's DisGeNET annotator](https://pybiodatafuse.readthedocs.io/en/latest/_modules/pyBiodatafuse/annotators/disgenet.html)
+both send the key in an `Authorization` header, the ToolUniverse page
+queries `/api/v1/gda/summary`, and pyBiodatafuse reads camel-case fields
+(`diseaseName`, `diseaseUMLSCUI`) from the response `payload`. Whether the
+current API accepts this client's requests, and whether its field names
+match the current response, has not been checked with a key.
+
+**Impact:** With a key configured, `data_sources_status.disgenet` may be
+`failed`, or rows may arrive with empty disease names and be dropped from
+the dossier's disease list. A DisGeNET value in an output of this server
+has not been shown to match what DisGeNET returns. Separately, a
+deployment that queries DisGeNET with a key whose licence does not cover
+the use breaches DisGeNET's terms.
+
+**Mitigation:** DisGeNET is queried only when `DISGENET_API_KEY` is set;
+without a key the two tools report `skipped_no_api_key` and send nothing.
+`ALPHAFOLD_DISABLE_SOURCES=disgenet` refuses every request to DisGeNET
+before an HTTP client is created, whether or not a key is configured, and
+the two tools report `disabled`. In both states the result holds no
+DisGeNET data and DisGeNET is left out of `data_sources` and the
+provenance stamp. DisGeNET rows feed only `disgenet_top_associations` in
+the variant report and, in the dossier, `disgenet_detail`, the
+`disgenet_score` values and DisGeNET-only entries of
+`disease_associations`, and the disease names quoted in
+`intelligence_summary`. The druggability tier and the ACMG candidate
+signals do not use DisGeNET.
+
+**Planned resolution:** Check the client against the live API with a
+licensed key, record a response as a fixture and correct the client to
+match it, or remove the source. Until then the exclusion setting is the
+supported configuration for any use outside DisGeNET's academic licence.
+
+---
+
 ## How to add a new entry
 
 When you find a new limitation:
@@ -385,4 +440,4 @@ When you find a new limitation:
 
 ---
 
-Last updated: 2026-11-11.
+Last updated: 2026-12-11.

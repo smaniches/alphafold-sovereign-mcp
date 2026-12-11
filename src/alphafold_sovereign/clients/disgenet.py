@@ -16,9 +16,15 @@ Reference:
   https://www.disgenet.com
 
 Authentication:
-  DisGeNET requires a free API key for all endpoints.
+  DisGeNET requires an API key for all endpoints.
   Set the ``DISGENET_API_KEY`` environment variable before using this client.
   Register at https://www.disgenet.com/signup
+
+Terms of use:
+  The key is tied to a DisGeNET licence. The free academic licence covers
+  non-commercial use only; a commercial licence is required for company use.
+  The tools query DisGeNET only when a key is configured, and never when
+  ``ALPHAFOLD_DISABLE_SOURCES`` names ``disgenet``.
 """
 
 from __future__ import annotations
@@ -113,6 +119,11 @@ class DisGeNETClient(BaseAsyncClient):
                 msg="DISGENET_API_KEY not set; requests will be rejected by the API.",
             )
         super().__init__(**kwargs)
+
+    @property
+    def has_api_key(self) -> bool:
+        """Whether a key is configured. DisGeNET rejects requests without one."""
+        return bool(self._api_key)
 
     # ------------------------------------------------------------------
     # Gene → disease associations

@@ -9,8 +9,9 @@ sources behind one set of MCP tool calls that run as a local process on
 your own machine, with no hosted service of ours in the path, no
 telemetry, and a local SQLite knowledge graph that never leaves your disk.
 In the default online mode the tools query those public upstreams
-directly, so the identifiers you look up are sent to them (and one,
-DisGeNET, needs its own free API key); set `ALPHAFOLD_OFFLINE=1` to refuse
+directly, so the identifiers you look up are sent to them (one, DisGeNET,
+is queried only when you supply its API key, and can be
+[excluded outright](#excluding-a-source)); set `ALPHAFOLD_OFFLINE=1` to refuse
 outbound requests before any socket opens, so no identifier leaves the
 machine (the knowledge-graph tools still answer from local data; the
 upstream tools report their source as unavailable). "Sovereign" here means
@@ -302,6 +303,27 @@ ALPHAFOLD_OFFLINE=1 alphafold-sovereign-mcp
 ```
 
 Refuses outbound HTTP before a socket is opened (raising `AirGapError`), except to hosts you explicitly allowlist via `ALPHAFOLD_ALLOW_HOSTS`. The knowledge-graph query and export tools still answer from the local SQLite store. The upstream-querying tools have no local cache; depending on the tool, the call fails with an error or returns a result that reports the affected lookups as failed or not assessed. Of the structure tools, `get_protein_structure`, `analyze_structural_confidence`, `compute_topology_fingerprint`, `score_binding_pocket_geometry` and `detect_intrinsically_disordered` report the blocked AlphaFold DB request as `retrieval_status: "request_failed"`, which is not a statement that no model exists. `compare_proteins_topologically` lists each accession under `proteins_failed` with the reason instead. `find_evolutionary_structural_shifts` queries Ensembl first and fails with an error when that request is blocked; with Ensembl allowlisted but not AlphaFold DB, it returns sequence identity only and does not say that the AlphaFold DB request was blocked.
+
+### Excluding a source
+
+```bash
+ALPHAFOLD_DISABLE_SOURCES=disgenet alphafold-sovereign-mcp
+```
+
+Refuses every request to the named source before an HTTP client is created for it (raising `SourceDisabledError`), whether or not an API key for it is configured. `disgenet` is the one source that can be named today; the server does not start on any other value, so a misspelt name is never read as an exclusion. The other sources are unaffected.
+
+DisGeNET is used by two tools, `generate_variant_clinical_report` and `synthesize_protein_dossier`. Each reports one of these in `data_sources_status.disgenet`:
+
+| Value | Meaning |
+|---|---|
+| `disabled` | `ALPHAFOLD_DISABLE_SOURCES` names `disgenet`. No request was sent. |
+| `skipped_no_api_key` | No `DISGENET_API_KEY` is configured. DisGeNET rejects requests without one, so none was sent. |
+| `skipped` | The tool had no gene symbol to query with. |
+| `ok`, `no_data`, `failed`, `invalid_response` | DisGeNET was queried; the value describes its answer. |
+
+With `disabled` or `skipped_no_api_key`, the result holds no DisGeNET data and DisGeNET is left out of its `data_sources` and provenance stamp.
+
+Why this exists: a DisGeNET key is tied to a DisGeNET licence. Its publisher states that the free academic licence covers non-commercial use only and that a company needs a commercial licence to use DisGeNET in any capacity ([DISGENET support article](https://support.disgenet.com/support/solutions/articles/202000087487-do-i-need-a-commercial-license-can-i-use-disgenet-data-in-my-product-), read 2026-12-11). Whether your use is covered is between you and DisGeNET; this setting lets you run the server with that source provably out of the request path. It says nothing about the terms of the other eight sources, which you should read for yourself.
 
 ---
 

@@ -58,6 +58,23 @@ env:
       sovereign / partial-air-gap deployments.
     required: false
     default: ""
+  ALPHAFOLD_DISABLE_SOURCES:
+    description: >-
+      Comma-separated sources the server must never contact. The one
+      supported value is "disgenet"; the server does not start on any
+      other. Requests to an excluded source are refused before an HTTP
+      client is created (raising SourceDisabledError), and the two tools
+      that use DisGeNET report it as "disabled".
+    required: false
+    default: ""
+  DISGENET_API_KEY:
+    description: >-
+      Your own DisGeNET API key. DisGeNET is queried only when this is
+      set; without it the two tools that use DisGeNET report
+      "skipped_no_api_key" and send it nothing. The key is tied to a
+      DisGeNET licence, whose terms restrict commercial use.
+    required: false
+    default: ""
 
 # Discoverability tags.
 tags:

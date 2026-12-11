@@ -49,6 +49,15 @@ server with sensible defaults. The following variables are optional:
   say that the AlphaFold DB request was blocked.
 - `ALPHAFOLD_ALLOW_HOSTS` — comma-separated allowlist of upstream hostnames the
   server may contact.
+- `ALPHAFOLD_DISABLE_SOURCES` — comma-separated sources the server must never
+  contact. The one supported value is `disgenet`; the server does not start
+  on any other. The two tools that use DisGeNET
+  (`generate_variant_clinical_report`, `synthesize_protein_dossier`) then
+  report `data_sources_status.disgenet: "disabled"`.
+- `DISGENET_API_KEY` — your own DisGeNET API key. DisGeNET is queried only
+  when this is set; without it those two tools report `skipped_no_api_key`
+  and send DisGeNET nothing. The key is tied to a DisGeNET licence, whose
+  terms restrict commercial use.
 
 ## Verifying the install
 
