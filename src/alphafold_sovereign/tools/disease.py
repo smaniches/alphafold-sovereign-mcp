@@ -37,6 +37,7 @@ from alphafold_sovereign.clients.opentargets import OpenTargetsClient
 from alphafold_sovereign.server.app import mcp
 
 if TYPE_CHECKING:
+    from alphafold_sovereign.clients.hpo import DiseaseByPhenotype
     from alphafold_sovereign.domain.disease import PathogenicityClass, TargetEvidenceScore
 
 logger = structlog.get_logger(__name__)
@@ -350,6 +351,53 @@ def _raise_tool_error(tool: str, exc: Exception) -> NoReturn:
 
 
 # ---------------------------------------------------------------------------
+# Lookup status
+# ---------------------------------------------------------------------------
+
+# ``data_sources_status`` values of an attempted lookup that returned nothing
+# usable: it raised, or its response was not in the expected form. Every other
+# value of an attempted lookup is an answer, including ``no_data`` and
+# ``candidate_only``.
+_LOOKUP_FAILED = frozenset({"failed", "invalid_response"})
+
+
+def _failure_reason(value: object) -> str:
+    """Say why a lookup produced nothing usable, for a ``failure_reasons`` entry."""
+    if isinstance(value, BaseException):
+        return f"{type(value).__name__}: {value}"
+    return f"unexpected response of type {type(value).__name__}"
+
+
+def _summarise_lookups(
+    source_status: dict[str, str], reasons: dict[str, str]
+) -> tuple[str, dict[str, Any]]:
+    """Return the overall status of a set of evidence lookups and their grouping.
+
+    ``success`` when no attempted lookup failed, ``partial`` when some failed
+    and some answered, ``error`` when every attempted lookup failed. A skipped
+    source was not attempted and counts neither way. An attempted lookup that
+    found nothing (``no_data``) is an answer. ``reasons`` holds a reason for
+    each source whose state is in ``_LOOKUP_FAILED``.
+    """
+    skipped = [s for s, state in source_status.items() if state.startswith("skipped")]
+    failed = [s for s, state in source_status.items() if state in _LOOKUP_FAILED]
+    answered = [s for s in source_status if s not in skipped and s not in failed]
+    if not failed:
+        status = "success"
+    elif answered:
+        status = "partial"
+    else:
+        status = "error"
+    return status, {
+        "attempted": [s for s in source_status if s not in skipped],
+        "answered": answered,
+        "failed": failed,
+        "skipped": skipped,
+        "failure_reasons": {s: reasons[s] for s in failed},
+    }
+
+
+# ---------------------------------------------------------------------------
 # Tool 1: MONDO disease lookup
 # ---------------------------------------------------------------------------
 
@@ -539,6 +587,19 @@ async def get_gene_phenotype_profile(params: GenePhenotypeInput) -> str:
       haploinsufficiency, and an unconstrained gene can still carry
       pathogenic loss-of-function variants
 
+    ``status`` summarises the two evidence lookups, HPO and gnomAD:
+    ``success`` when none that was attempted failed, ``partial`` when one
+    failed and the other answered, ``error`` when every attempted lookup
+    failed. ``data_sources_status`` gives each source's state and
+    ``lookup_summary`` groups them into ``attempted``, ``answered``,
+    ``failed`` and ``skipped`` with a reason for each failure. A lookup that
+    finds nothing (``no_data``) is an answer. gnomAD is skipped when
+    ``include_constraint`` is false. HPO is skipped
+    (``skipped_gene_not_resolved``) when Ensembl has no NCBI gene for the
+    symbol, and ``message`` then says so. A failed or skipped lookup is not
+    evidence about the gene: the fields it feeds keep their defaults (empty
+    ``phenotypes``, ``phenotype_count`` 0, empty ``gnomad_constraint``).
+
     Example: ``get_gene_phenotype_profile(gene_symbol='SCN1A')``
     """
     try:
@@ -551,38 +612,84 @@ async def get_gene_phenotype_profile(params: GenePhenotypeInput) -> str:
             # resolve the HGNC symbol to its Entrez ID via Ensembl first.
             ncbi_gene_id = await ensembl_client.ncbi_gene_id(params.gene_symbol)
 
-            coros: list[Any] = []
+            # Each lookup is keyed by its source, so a result stays matched to
+            # its source whichever of the two was started.
+            lookups: dict[str, Any] = {}
             if ncbi_gene_id:
-                coros.append(
-                    hpo_client.phenotypes_for_gene_id(
-                        f"NCBIGene:{ncbi_gene_id}", gene_symbol=params.gene_symbol
-                    )
+                lookups["hpo"] = hpo_client.phenotypes_for_gene_id(
+                    f"NCBIGene:{ncbi_gene_id}", gene_symbol=params.gene_symbol
                 )
             if params.include_constraint:
-                coros.append(gnomad_client.gene_constraint(params.gene_symbol))
-            results = await asyncio.gather(*coros, return_exceptions=True)
-
-        phenotypes_result = results[0] if ncbi_gene_id else None
-        constraint_result: Any = results[-1] if params.include_constraint else {}
+                lookups["gnomad"] = gnomad_client.gene_constraint(params.gene_symbol)
+            gathered = await asyncio.gather(*lookups.values(), return_exceptions=True)
+        results: dict[str, Any] = dict(zip(lookups, gathered))
 
         phenotypes: list[dict[str, Any]] = []
-        if phenotypes_result is not None and not isinstance(phenotypes_result, BaseException):
-            phenotypes = [p.to_dict() for p in phenotypes_result]
-
         constraint: dict[str, Any] = {}
-        if not isinstance(constraint_result, BaseException) and constraint_result:
-            constraint = constraint_result
+        source_status = {
+            "hpo": "skipped_gene_not_resolved",
+            "gnomad": "skipped",
+        }
+        if "hpo" in results:
+            found = results["hpo"]
+            if isinstance(found, BaseException):
+                source_status["hpo"] = "failed"
+            else:
+                phenotypes = [p.to_dict() for p in found]
+                source_status["hpo"] = "ok" if phenotypes else "no_data"
+        if "gnomad" in results:
+            scores = results["gnomad"]
+            if isinstance(scores, BaseException):
+                source_status["gnomad"] = "failed"
+            elif not isinstance(scores, dict):
+                source_status["gnomad"] = "invalid_response"
+            else:
+                constraint = scores
+                unavailable = not scores or scores.get("constraint_available") is False
+                source_status["gnomad"] = "no_data" if unavailable else "ok"
 
-        return json.dumps(
+        # The status follows the lookups: "success" beside an empty list that a
+        # failed request left behind would present a retrieval failure as a
+        # finding about the gene.
+        status, lookup_summary = _summarise_lookups(
+            source_status,
             {
-                "status": "success",
-                "gene_symbol": params.gene_symbol,
-                "phenotype_count": len(phenotypes),
-                "phenotypes": phenotypes,
-                "gnomad_constraint": constraint,
+                source: _failure_reason(results[source])
+                for source, state in source_status.items()
+                if state in _LOOKUP_FAILED
             },
-            indent=2,
-        ) + _provenance(hpo="JAX-HPO", gnomad="gnomAD-r4")
+        )
+        payload: dict[str, Any] = {
+            "status": status,
+            "gene_symbol": params.gene_symbol,
+            "phenotype_count": len(phenotypes),
+            "phenotypes": phenotypes,
+            "gnomad_constraint": constraint,
+            "data_sources_status": source_status,
+            "lookup_summary": lookup_summary,
+        }
+        if "hpo" not in results:
+            payload["message"] = (
+                f"Ensembl has no NCBI gene for '{params.gene_symbol}', so HPO phenotypes "
+                "were not looked up. The empty phenotype list is not evidence that the "
+                "gene has no phenotype associations. Check the symbol."
+            )
+        if status == "error":
+            payload["error"] = (
+                f"Every attempted lookup failed ({', '.join(lookup_summary['failed'])}), so "
+                f"nothing was retrieved for {params.gene_symbol}. This is a retrieval "
+                "failure, not evidence that the gene has no phenotype associations or no "
+                "constraint data. lookup_summary.failure_reasons gives each reason."
+            )
+
+        # Stamp only the upstreams queried for this call. Ensembl always
+        # resolves the symbol; HPO and gnomAD only when they were attempted.
+        prov: dict[str, str] = {"ensembl": "current"}
+        if "hpo" in results:
+            prov["hpo"] = "JAX-HPO"
+        if "gnomad" in results:
+            prov["gnomad"] = "gnomAD-r4"
+        return json.dumps(payload, indent=2) + _provenance(**prov)
 
     except Exception as exc:
         logger.error("gene_phenotype_failed", gene=params.gene_symbol, error=str(exc))
@@ -821,12 +928,6 @@ async def get_common_disease_targets(params: CommonDiseaseInput) -> str:
 # ---------------------------------------------------------------------------
 # Tool 8: Variant 3-D triage
 # ---------------------------------------------------------------------------
-
-# ``data_sources_status`` values of an attempted lookup that returned nothing
-# usable: it raised, or its response was not a JSON object. Every other value
-# of an attempted lookup is an answer, including ``no_data`` and
-# ``candidate_only``.
-_LOOKUP_FAILED = frozenset({"failed", "invalid_response"})
 
 
 @mcp.tool(
@@ -1100,6 +1201,20 @@ async def phenotype_to_structures(params: PhenotypeToStructureInput) -> str:
     Use the returned UniProt IDs with ``analyze_structural_confidence``
     to retrieve AlphaFold structural confidence (pLDDT/PAE).
 
+    Every disease HPO annotates with the phenotype (``diseases_annotated``,
+    at most ``disease_limit``) ends in one of three places. ``result`` holds
+    the diseases whose targets were retrieved (``diseases_found``).
+    ``unmapped_diseases`` holds those with no single verified MONDO identity,
+    which Open Targets therefore was not asked about (``diseases_unmapped``).
+    ``failed_lookups`` holds those whose MONDO resolution or Open Targets
+    lookup failed, with the step and the reason (``diseases_failed``).
+
+    ``status`` is ``success`` when no lookup failed, ``partial`` when some
+    diseases failed and others did not, and ``error`` when every annotated
+    disease failed. A failed lookup is not evidence that a disease has no
+    associated targets, and a disease missing from ``result`` is listed in
+    one of the other two fields with the reason.
+
     Example: ``phenotype_to_structures(hpo_id='HP:0002621')``
     maps Atherosclerosis → disease targets → UniProt IDs.
     """
@@ -1119,10 +1234,20 @@ async def phenotype_to_structures(params: PhenotypeToStructureInput) -> str:
             ]
             mondo_ids = await asyncio.gather(*mondo_tasks, return_exceptions=True)
 
+            # A disease goes on to Open Targets only with a MONDO identity. The
+            # others are kept, each with the reason it stops here.
+            unmapped: list[dict[str, str]] = []
+            failed_lookups: list[dict[str, str]] = []
             target_tasks = []
             valid_diseases = []
             for disease, mondo_id in zip(diseases, mondo_ids):
-                if isinstance(mondo_id, Exception) or not mondo_id:
+                if isinstance(mondo_id, BaseException):
+                    failed_lookups.append(
+                        _stopped_disease(disease, "mondo_resolution", _failure_reason(mondo_id))
+                    )
+                    continue
+                if not mondo_id:
+                    unmapped.append(_stopped_disease(disease))
                     continue
                 target_tasks.append(
                     ot.associated_targets(
@@ -1136,7 +1261,10 @@ async def phenotype_to_structures(params: PhenotypeToStructureInput) -> str:
 
         output: list[dict[str, Any]] = []
         for disease, targets in zip(valid_diseases, target_results):
-            if isinstance(targets, Exception):
+            if isinstance(targets, BaseException):
+                failed_lookups.append(
+                    _stopped_disease(disease, "open_targets", _failure_reason(targets))
+                )
                 continue
             output.append(
                 {
@@ -1149,25 +1277,46 @@ async def phenotype_to_structures(params: PhenotypeToStructureInput) -> str:
                             "evidence_score": round(t.overall_score, 4),
                             "known_drugs": t.drug_count,
                         }
-                        for t in targets  # type: ignore[union-attr]
+                        for t in targets
                         if t.uniprot_id
                     ],
                 }
             )
 
-        return json.dumps(
-            {
-                "status": "success",
-                "hpo_id": params.hpo_id,
-                "diseases_found": len(output),
-                "result": output,
-                "next_step": (
-                    "Use analyze_structural_confidence(uniprot_id=...) for "
-                    "AlphaFold structural confidence (pLDDT/PAE)."
-                ),
-            },
-            indent=2,
-        ) + _provenance(hpo="JAX-HPO", open_targets="OT-platform-live-release-unverified")
+        # The status follows the lookups: "success" over an empty result that
+        # failed requests left behind would present a retrieval failure as a
+        # finding about the phenotype.
+        if not failed_lookups:
+            status = "success"
+        elif len(failed_lookups) < len(diseases):
+            status = "partial"
+        else:
+            status = "error"
+        payload: dict[str, Any] = {
+            "status": status,
+            "hpo_id": params.hpo_id,
+            "diseases_annotated": len(diseases),
+            "diseases_found": len(output),
+            "diseases_unmapped": len(unmapped),
+            "diseases_failed": len(failed_lookups),
+            "result": output,
+            "unmapped_diseases": unmapped,
+            "failed_lookups": failed_lookups,
+            "next_step": (
+                "Use analyze_structural_confidence(uniprot_id=...) for "
+                "AlphaFold structural confidence (pLDDT/PAE)."
+            ),
+        }
+        if status == "error":
+            payload["error"] = (
+                f"The lookups for all {len(diseases)} annotated diseases failed, so no "
+                "targets were retrieved. This is a retrieval failure, not evidence that "
+                "the phenotype has no disease targets. failed_lookups gives each reason."
+            )
+
+        return json.dumps(payload, indent=2) + _provenance(
+            hpo="JAX-HPO", open_targets="OT-platform-live-release-unverified"
+        )
 
     except Exception as exc:
         logger.error("phenotype_to_structures_failed", hpo_id=params.hpo_id, error=str(exc))
@@ -1437,23 +1586,36 @@ async def _identity(value: str) -> str:
     return value
 
 
+def _stopped_disease(
+    disease: DiseaseByPhenotype, step: str = "", reason: str = ""
+) -> dict[str, str]:
+    """Describe a disease that did not reach ``result``, with the failed step if any."""
+    entry = {"disease_id": disease.disease_id, "disease_name": disease.disease_name}
+    if step:
+        entry["step"] = step
+        entry["reason"] = reason
+    return entry
+
+
 async def _omim_to_mondo(disease_id: str) -> str | None:
-    """Resolve a disease xref only when it has one verified MONDO identity."""
+    """Resolve a disease xref only when it has one verified MONDO identity.
+
+    ``None`` is an answer: the identifier is not an OMIM or Orphanet number,
+    or MONDO has no single term that cross-references it. A lookup that
+    fails raises, so that the caller can tell a failure from an answer.
+    """
     namespace, sep, identifier = disease_id.strip().partition(":")
     if not sep or not identifier.isdecimal():
         return None
     kind = namespace.upper()
     if kind not in {"OMIM", "ORPHA", "ORPHANET"}:
         return None
-    try:
-        async with MONDOClient() as mc:
-            if kind == "OMIM":
-                results = await mc.from_omim(identifier)
-            else:
-                results = await mc.from_orphanet(identifier)
-            return results[0].mondo_id if len(results) == 1 else None
-    except Exception:
-        return None
+    async with MONDOClient() as mc:
+        if kind == "OMIM":
+            results = await mc.from_omim(identifier)
+        else:
+            results = await mc.from_orphanet(identifier)
+        return results[0].mondo_id if len(results) == 1 else None
 
 
 _OT_SINGLETON: OpenTargetsClient | None = None

@@ -95,3 +95,28 @@ false to true on
 `compute_topology_fingerprint`, `compare_proteins_topologically`,
 `score_binding_pocket_geometry`, `detect_intrinsically_disordered` and
 `get_common_disease_targets`.
+
+## Output changes after 1.6.0
+
+Two more tools reported `success` after a lookup had failed. The correction
+removed no tool, parameter or output key, and changed no parameter's type,
+default or constraint.
+
+| Tool | Field | In 1.6.0 | Afterwards |
+|---|---|---|---|
+| `get_gene_phenotype_profile` | `status` | `success` whenever Ensembl answered, also when the HPO or the gnomAD request had failed | `success`, `partial` when one of the two failed and the other answered, `error` when every attempted lookup failed |
+| `get_gene_phenotype_profile` | provenance footer | always named HPO and gnomAD | names Ensembl, which resolves the symbol, and names HPO and gnomAD only when they were queried |
+| `phenotype_to_structures` | `status` | `success` whenever HPO answered, also when every later lookup had failed | `success`, `partial` when the lookups of some diseases failed, `error` when those of every annotated disease failed |
+
+A failed HPO request used to leave an empty `phenotypes` list, and a failed
+MONDO or Open Targets request used to drop its disease from `result`, in
+both cases beside `success`. The fields still hold those defaults after a
+failure; `status` and the new fields now say that it was one.
+
+New fields stand beside the existing ones. `get_gene_phenotype_profile`
+returns `data_sources_status` and `lookup_summary`, and `message` when
+Ensembl has no NCBI gene for the symbol and HPO was therefore not asked.
+`phenotype_to_structures` returns `diseases_annotated`, `diseases_unmapped`,
+`diseases_failed`, `unmapped_diseases` and `failed_lookups`;
+`diseases_found` keeps its meaning, the number of diseases in `result`.
+Both return `error`, a text, when `status` is `error`.

@@ -507,6 +507,193 @@ async def test_gene_phenotype_profile_exceptions(monkeypatch: pytest.MonkeyPatch
     parsed = json.loads(out.split("---")[0].strip())
     # Both raised, returned empty lists/dicts
     assert parsed["phenotype_count"] == 0
+    # ... and the result says that nothing was retrieved, instead of "success".
+    assert parsed["status"] == "error"
+    assert parsed["phenotypes"] == []
+    assert parsed["gnomad_constraint"] == {}
+    assert parsed["data_sources_status"] == {"hpo": "failed", "gnomad": "failed"}
+    assert parsed["lookup_summary"] == {
+        "attempted": ["hpo", "gnomad"],
+        "answered": [],
+        "failed": ["hpo", "gnomad"],
+        "skipped": [],
+        "failure_reasons": {"hpo": "RuntimeError: err1", "gnomad": "RuntimeError: err2"},
+    }
+    assert "retrieval failure, not evidence" in parsed["error"]
+    assert "message" not in parsed
+
+
+def _gene_profile_clients(
+    monkeypatch: pytest.MonkeyPatch, *, ncbi_gene_id: str, phenotypes: Any, constraint: Any
+) -> tuple[MagicMock, MagicMock]:
+    """Patch the three clients; an exception instance is raised by its lookup."""
+
+    def lookup(value: Any) -> AsyncMock:
+        if isinstance(value, BaseException):
+            return AsyncMock(side_effect=value)
+        return AsyncMock(return_value=value)
+
+    hpo_client = MagicMock()
+    hpo_client.phenotypes_for_gene_id = lookup(phenotypes)
+    gnomad_client = MagicMock()
+    gnomad_client.gene_constraint = lookup(constraint)
+    _patch_client_class(
+        monkeypatch, "alphafold_sovereign.tools.disease.EnsemblClient", _ensembl_mock(ncbi_gene_id)
+    )
+    _patch_client_class(monkeypatch, "alphafold_sovereign.tools.disease.HPOClient", hpo_client)
+    _patch_client_class(
+        monkeypatch, "alphafold_sovereign.tools.disease.GnomADClient", gnomad_client
+    )
+    return hpo_client, gnomad_client
+
+
+def _phenotype(hpo_id: str = "HP:0001250") -> MagicMock:
+    phenotype = MagicMock()
+    phenotype.to_dict.return_value = {"hpo_id": hpo_id}
+    return phenotype
+
+
+def _split(out: str) -> tuple[dict[str, Any], str]:
+    """Return the JSON payload of a tool result and its provenance footer."""
+    body, _, footer = out.partition("\n\n---\n")
+    return json.loads(body), footer
+
+
+async def test_gene_phenotype_profile_reports_the_sources_it_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _gene_profile_clients(
+        monkeypatch,
+        ncbi_gene_id="672",
+        phenotypes=[_phenotype()],
+        constraint={"constraint_available": True, "loeuf": 0.3},
+    )
+    parsed, footer = _split(
+        await get_gene_phenotype_profile(GenePhenotypeInput(gene_symbol="BRCA1"))
+    )
+    assert parsed["status"] == "success"
+    assert parsed["data_sources_status"] == {"hpo": "ok", "gnomad": "ok"}
+    assert parsed["lookup_summary"] == {
+        "attempted": ["hpo", "gnomad"],
+        "answered": ["hpo", "gnomad"],
+        "failed": [],
+        "skipped": [],
+        "failure_reasons": {},
+    }
+    assert "error" not in parsed
+    assert "message" not in parsed
+    assert "ensembl=current | hpo=JAX-HPO | gnomad=gnomAD-r4" in footer
+
+
+async def test_gene_phenotype_profile_failed_hpo_is_not_an_empty_phenotype_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The defect this guards: a failed HPO request used to read as "no phenotypes"."""
+    _gene_profile_clients(
+        monkeypatch,
+        ncbi_gene_id="672",
+        phenotypes=RuntimeError("HPO 503"),
+        constraint={"constraint_available": True, "loeuf": 0.3},
+    )
+    parsed, _ = _split(await get_gene_phenotype_profile(GenePhenotypeInput(gene_symbol="BRCA1")))
+    assert parsed["status"] == "partial"
+    assert (parsed["phenotype_count"], parsed["phenotypes"]) == (0, [])
+    assert parsed["gnomad_constraint"]["loeuf"] == 0.3
+    assert parsed["data_sources_status"] == {"hpo": "failed", "gnomad": "ok"}
+    assert parsed["lookup_summary"]["answered"] == ["gnomad"]
+    assert parsed["lookup_summary"]["failure_reasons"] == {"hpo": "RuntimeError: HPO 503"}
+    assert "error" not in parsed
+
+
+async def test_gene_phenotype_profile_failed_gnomad_is_not_missing_constraint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _gene_profile_clients(
+        monkeypatch,
+        ncbi_gene_id="672",
+        phenotypes=[_phenotype()],
+        constraint=RuntimeError("gnomAD timeout"),
+    )
+    parsed, _ = _split(await get_gene_phenotype_profile(GenePhenotypeInput(gene_symbol="BRCA1")))
+    assert parsed["status"] == "partial"
+    assert parsed["phenotype_count"] == 1
+    assert parsed["gnomad_constraint"] == {}
+    assert parsed["data_sources_status"] == {"hpo": "ok", "gnomad": "failed"}
+    assert parsed["lookup_summary"]["failure_reasons"] == {"gnomad": "RuntimeError: gnomAD timeout"}
+
+
+async def test_gene_phenotype_profile_empty_answers_are_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unavailable = {"gene_symbol": "X", "constraint_available": False}
+    _gene_profile_clients(monkeypatch, ncbi_gene_id="672", phenotypes=[], constraint=unavailable)
+    parsed, _ = _split(await get_gene_phenotype_profile(GenePhenotypeInput(gene_symbol="X")))
+    assert parsed["status"] == "success"
+    assert parsed["data_sources_status"] == {"hpo": "no_data", "gnomad": "no_data"}
+    assert parsed["lookup_summary"]["answered"] == ["hpo", "gnomad"]
+    assert parsed["gnomad_constraint"] == unavailable  # passed on as the source gave it
+
+
+async def test_gene_phenotype_profile_unexpected_gnomad_response_is_a_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _gene_profile_clients(
+        monkeypatch, ncbi_gene_id="672", phenotypes=[_phenotype()], constraint=["not", "a", "dict"]
+    )
+    parsed, _ = _split(await get_gene_phenotype_profile(GenePhenotypeInput(gene_symbol="X")))
+    assert parsed["status"] == "partial"
+    assert parsed["gnomad_constraint"] == {}
+    assert parsed["data_sources_status"]["gnomad"] == "invalid_response"
+    assert parsed["lookup_summary"]["failure_reasons"] == {
+        "gnomad": "unexpected response of type list"
+    }
+
+
+async def test_gene_phenotype_profile_unresolved_gene_says_hpo_was_not_asked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hpo_client, _ = _gene_profile_clients(
+        monkeypatch,
+        ncbi_gene_id="",
+        phenotypes=[_phenotype()],
+        constraint={"constraint_available": True, "loeuf": 0.5},
+    )
+    parsed, footer = _split(
+        await get_gene_phenotype_profile(GenePhenotypeInput(gene_symbol="OBSCURE"))
+    )
+    hpo_client.phenotypes_for_gene_id.assert_not_called()
+    assert parsed["status"] == "success"
+    assert parsed["data_sources_status"] == {"hpo": "skipped_gene_not_resolved", "gnomad": "ok"}
+    assert parsed["lookup_summary"]["skipped"] == ["hpo"]
+    assert parsed["lookup_summary"]["attempted"] == ["gnomad"]
+    assert "not evidence that the gene has no phenotype associations" in parsed["message"]
+    assert "OBSCURE" in parsed["message"]
+    # HPO was not queried, so the footer does not name it.
+    assert "hpo=" not in footer
+    assert "ensembl=current | gnomad=gnomAD-r4" in footer
+
+
+async def test_gene_phenotype_profile_nothing_attempted_names_only_ensembl(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, gnomad_client = _gene_profile_clients(
+        monkeypatch, ncbi_gene_id="", phenotypes=[], constraint={}
+    )
+    parsed, footer = _split(
+        await get_gene_phenotype_profile(
+            GenePhenotypeInput(gene_symbol="OBSCURE", include_constraint=False)
+        )
+    )
+    gnomad_client.gene_constraint.assert_not_called()
+    assert parsed["status"] == "success"
+    assert parsed["data_sources_status"] == {
+        "hpo": "skipped_gene_not_resolved",
+        "gnomad": "skipped",
+    }
+    assert parsed["lookup_summary"]["attempted"] == []
+    assert "message" in parsed
+    assert "error" not in parsed
+    assert footer.rstrip("*").endswith("ensembl=current")
 
 
 async def test_gene_phenotype_profile_outer_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1340,9 +1527,21 @@ async def test_phenotype_to_structures_exception_branch(monkeypatch: pytest.Monk
 
     out = await phenotype_to_structures(PhenotypeToStructureInput(hpo_id="HP:0001"))
     parsed = json.loads(out.split("---")[0].strip())
-    # Exception in associated_targets → result list skipped, count stays low
-    assert parsed["status"] == "success"
+    # The only disease's Open Targets lookup raised. That is a retrieval
+    # failure, and the result says so; it used to answer "success" with no
+    # diseases, which read as a phenotype without targets.
+    assert parsed["status"] == "error"
     assert parsed["diseases_found"] == 0
+    assert (parsed["diseases_annotated"], parsed["diseases_failed"]) == (1, 1)
+    assert parsed["failed_lookups"] == [
+        {
+            "disease_id": "OMIM:1",
+            "disease_name": "D1",
+            "step": "open_targets",
+            "reason": "RuntimeError: ot err",
+        }
+    ]
+    assert "retrieval failure, not evidence" in parsed["error"]
 
 
 async def test_phenotype_to_structures_skipped_when_mondo_is_exception(
@@ -1368,8 +1567,178 @@ async def test_phenotype_to_structures_skipped_when_mondo_is_exception(
 
     out = await phenotype_to_structures(PhenotypeToStructureInput(hpo_id="HP:0001"))
     parsed = json.loads(out.split("---")[0].strip())
-    assert parsed["status"] == "success"
+    # The MONDO lookup raised, so the disease never reached Open Targets. It
+    # is reported as a failed lookup, not dropped.
+    assert parsed["status"] == "error"
     assert parsed["diseases_found"] == 0
+    assert parsed["failed_lookups"] == [
+        {
+            "disease_id": "OMIM:1",
+            "disease_name": "D1",
+            "step": "mondo_resolution",
+            "reason": "RuntimeError: conv fail",
+        }
+    ]
+    ot_client.associated_targets.assert_not_called()
+
+
+def _phenotype_pipeline(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    diseases: list[DiseaseByPhenotype],
+    mondo: dict[str, Any],
+    targets: dict[str, Any],
+) -> MagicMock:
+    """Patch HPO, the MONDO resolution and Open Targets for one pipeline run.
+
+    ``mondo`` maps a disease id to its MONDO id, ``None`` or an exception to
+    raise. ``targets`` maps a MONDO id to a target list or an exception.
+    """
+    hpo_client = MagicMock()
+    hpo_client.diseases_for_phenotype = AsyncMock(return_value=diseases)
+    _patch_client_class(monkeypatch, "alphafold_sovereign.tools.disease.HPOClient", hpo_client)
+
+    async def associated_targets(mondo_id: str, *, limit: int) -> Any:
+        outcome = targets[mondo_id]
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    ot_client = MagicMock()
+    ot_client.associated_targets = AsyncMock(side_effect=associated_targets)
+    _patch_client_class(
+        monkeypatch, "alphafold_sovereign.tools.disease.OpenTargetsClient", ot_client
+    )
+
+    async def fake_omim(disease_id: str) -> str | None:
+        outcome = mondo[disease_id]
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome  # type: ignore[no-any-return]
+
+    monkeypatch.setattr("alphafold_sovereign.tools.disease._omim_to_mondo", fake_omim)
+    return ot_client
+
+
+def _accounted_for(parsed: dict[str, Any]) -> bool:
+    """Every annotated disease is in exactly one of the three places."""
+    return bool(
+        parsed["diseases_annotated"]
+        == parsed["diseases_found"] + parsed["diseases_unmapped"] + parsed["diseases_failed"]
+        and parsed["diseases_found"] == len(parsed["result"])
+        and parsed["diseases_unmapped"] == len(parsed["unmapped_diseases"])
+        and parsed["diseases_failed"] == len(parsed["failed_lookups"])
+    )
+
+
+async def test_phenotype_to_structures_one_failed_disease_makes_the_result_partial(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The defect this guards: a failed lookup used to vanish from a "success"."""
+    _phenotype_pipeline(
+        monkeypatch,
+        diseases=[
+            _disease_by_phenotype(disease_id="OMIM:1", name="D1"),
+            _disease_by_phenotype(disease_id="OMIM:2", name="D2"),
+        ],
+        mondo={"OMIM:1": "MONDO:0001", "OMIM:2": "MONDO:0002"},
+        targets={"MONDO:0001": [_evidence_score(uniprot="P9")], "MONDO:0002": RuntimeError("503")},
+    )
+    parsed, footer = _split(
+        await phenotype_to_structures(PhenotypeToStructureInput(hpo_id="HP:0001"))
+    )
+    assert parsed["status"] == "partial"
+    assert [entry["disease_id"] for entry in parsed["result"]] == ["OMIM:1"]
+    assert parsed["result"][0]["targets"][0]["uniprot_id"] == "P9"
+    assert parsed["failed_lookups"] == [
+        {
+            "disease_id": "OMIM:2",
+            "disease_name": "D2",
+            "step": "open_targets",
+            "reason": "RuntimeError: 503",
+        }
+    ]
+    assert parsed["unmapped_diseases"] == []
+    assert _accounted_for(parsed)
+    assert "error" not in parsed
+    assert "hpo=JAX-HPO" in footer
+
+
+async def test_phenotype_to_structures_unmapped_disease_is_listed_and_is_not_a_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ot_client = _phenotype_pipeline(
+        monkeypatch,
+        diseases=[
+            _disease_by_phenotype(disease_id="OMIM:1", name="D1"),
+            _disease_by_phenotype(disease_id="OMIM:2", name="D2"),
+        ],
+        mondo={"OMIM:1": "MONDO:0001", "OMIM:2": None},
+        targets={"MONDO:0001": []},
+    )
+    parsed, _ = _split(await phenotype_to_structures(PhenotypeToStructureInput(hpo_id="HP:0001")))
+    assert parsed["status"] == "success"
+    assert parsed["unmapped_diseases"] == [{"disease_id": "OMIM:2", "disease_name": "D2"}]
+    assert parsed["failed_lookups"] == []
+    # A disease whose lookup answered with no targets stays in the result.
+    assert parsed["result"] == [{"disease_id": "OMIM:1", "disease_name": "D1", "targets": []}]
+    assert _accounted_for(parsed)
+    assert ot_client.associated_targets.await_count == 1
+
+
+async def test_phenotype_to_structures_failure_beside_an_unmapped_disease_is_partial(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _phenotype_pipeline(
+        monkeypatch,
+        diseases=[
+            _disease_by_phenotype(disease_id="OMIM:1", name="D1"),
+            _disease_by_phenotype(disease_id="OMIM:2", name="D2"),
+        ],
+        mondo={"OMIM:1": RuntimeError("OLS down"), "OMIM:2": None},
+        targets={},
+    )
+    parsed, _ = _split(await phenotype_to_structures(PhenotypeToStructureInput(hpo_id="HP:0001")))
+    assert parsed["status"] == "partial"
+    assert parsed["diseases_found"] == 0
+    assert [entry["step"] for entry in parsed["failed_lookups"]] == ["mondo_resolution"]
+    assert [entry["disease_id"] for entry in parsed["unmapped_diseases"]] == ["OMIM:2"]
+    assert _accounted_for(parsed)
+
+
+async def test_phenotype_to_structures_every_disease_failed_is_an_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _phenotype_pipeline(
+        monkeypatch,
+        diseases=[
+            _disease_by_phenotype(disease_id="OMIM:1", name="D1"),
+            _disease_by_phenotype(disease_id="OMIM:2", name="D2"),
+        ],
+        mondo={"OMIM:1": RuntimeError("OLS down"), "OMIM:2": "MONDO:0002"},
+        targets={"MONDO:0002": TimeoutError("slow")},
+    )
+    parsed, _ = _split(await phenotype_to_structures(PhenotypeToStructureInput(hpo_id="HP:0001")))
+    assert parsed["status"] == "error"
+    assert parsed["result"] == []
+    assert sorted(entry["step"] for entry in parsed["failed_lookups"]) == [
+        "mondo_resolution",
+        "open_targets",
+    ]
+    assert "all 2 annotated diseases failed" in parsed["error"]
+    assert _accounted_for(parsed)
+
+
+async def test_phenotype_to_structures_phenotype_without_diseases_is_an_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _phenotype_pipeline(monkeypatch, diseases=[], mondo={}, targets={})
+    parsed, _ = _split(await phenotype_to_structures(PhenotypeToStructureInput(hpo_id="HP:0001")))
+    assert parsed["status"] == "success"
+    assert parsed["diseases_annotated"] == 0
+    assert parsed["result"] == []
+    assert _accounted_for(parsed)
+    assert "error" not in parsed
 
 
 async def test_phenotype_to_structures_outer_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1610,8 +1979,10 @@ async def test_omim_to_mondo_exception(monkeypatch: pytest.MonkeyPatch) -> None:
             return None
 
     monkeypatch.setattr("alphafold_sovereign.tools.disease.MONDOClient", lambda *a, **kw: _Boom())
-    out = await _omim_to_mondo("OMIM:9999")
-    assert out is None
+    # A failed lookup raises: ``None`` is reserved for "MONDO has no single
+    # term for this identifier", which is an answer.
+    with pytest.raises(RuntimeError, match="err"):
+        await _omim_to_mondo("OMIM:9999")
 
 
 def test_get_ot_client_singleton(monkeypatch: pytest.MonkeyPatch) -> None:
