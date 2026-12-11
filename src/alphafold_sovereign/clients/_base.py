@@ -7,9 +7,9 @@ wires together:
 
 - ``httpx.AsyncClient`` (HTTP/2, connection pooling, keep-alive)
 - ``tenacity`` exponential back-off with full jitter
-- ``aiolimiter`` per-host token-bucket rate limiting
+- ``aiolimiter`` token-bucket rate limiting, one bucket per upstream
 - A small circuit breaker (CLOSED / OPEN / HALF_OPEN) with a
-  configurable cooldown
+  configurable cooldown, one per upstream
 - Structured logging via ``structlog`` (request-id propagation)
 - An outbound-host allow-list that blocks all egress when
   ``ALPHAFOLD_OFFLINE=1`` is set (raising ``AirGapError`` before a
@@ -17,6 +17,12 @@ wires together:
 - A per-client origin guard that rejects cross-origin requests and redirects
 - A ``_sha256`` static helper available to callers for content hashing
   (not invoked automatically on responses)
+
+The rate limiter and the circuit breaker belong to the upstream, not to a
+client object: every client of one upstream in one event loop uses the same
+pair. A tool opens its own client for each call, so per-object state would
+let concurrent calls multiply the configured rate and would forget the
+failures of earlier calls.
 """
 
 from __future__ import annotations
@@ -25,6 +31,7 @@ import asyncio
 import hashlib
 import os
 import time
+import weakref
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -84,7 +91,11 @@ class CircuitState(Enum):
 
 @dataclass
 class CircuitBreaker:
-    """Simple per-host circuit breaker (thread-safe via asyncio lock)."""
+    """Simple circuit breaker, one per upstream.
+
+    An asyncio lock serialises its state changes between tasks of one event
+    loop; it is not meant to be shared between threads.
+    """
 
     failure_threshold: int = 5
     cooldown_seconds: float = 60.0
@@ -130,7 +141,7 @@ class UpstreamConfig:
 
     base_url: str
     calls_per_second: float = 5.0
-    """Token-bucket rate: requests / second per process."""
+    """Token-bucket rate in requests per second, shared by every client of the upstream."""
     max_retries: int = 3
     min_wait: float = 1.0
     max_wait: float = 30.0
@@ -158,7 +169,30 @@ class UpstreamOriginError(Exception):
 
 
 class CircuitOpenError(Exception):
-    """Raised when the circuit breaker is OPEN for the target host."""
+    """Raised when the circuit breaker is OPEN for the target upstream."""
+
+
+@dataclass
+class _UpstreamControls:
+    """The circuit breaker of one upstream and its rate limiters, by rate."""
+
+    circuit: CircuitBreaker = field(default_factory=CircuitBreaker)
+    limiters: dict[float, Any] = field(default_factory=dict)
+
+
+# Per event loop, then per upstream (name and origin). Keyed by the loop
+# because the breaker's lock and the limiter's waiters belong to one loop; a
+# loop that is closed and collected takes its entries with it. A server runs
+# one loop, so in practice this is one set of controls per process.
+_SHARED_CONTROLS: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop,
+    dict[tuple[str, tuple[str, str, int | None]], _UpstreamControls],
+] = weakref.WeakKeyDictionary()
+
+
+def _new_limiter(calls_per_second: float) -> Any:
+    """A token bucket for ``calls_per_second``, or ``None`` without aiolimiter."""
+    return AsyncLimiter(calls_per_second, 1.0) if AsyncLimiter is not None else None
 
 
 def _origin(url: httpx.URL) -> tuple[str, str, int | None]:
@@ -209,16 +243,37 @@ class BaseAsyncClient:
 
     def __init__(self, *, request_id: str = "") -> None:
         self._request_id = request_id
-        self._circuit: CircuitBreaker = CircuitBreaker()
-        self._limiter: AsyncLimiter | None = (
-            AsyncLimiter(self.config.calls_per_second, 1.0) if AsyncLimiter is not None else None
-        )
         self._client: httpx.AsyncClient | None = None
         self._configured_origin = _origin(httpx.URL(self.config.base_url))
+        self._circuit: CircuitBreaker
+        self._limiter: AsyncLimiter | None
+        self._circuit, self._limiter = self._shared_controls()
         self._log = logger.bind(
             upstream=self.upstream_name,
             request_id=request_id,
         )
+
+    def _shared_controls(self) -> tuple[CircuitBreaker, Any]:
+        """The circuit breaker and rate limiter of this client's upstream.
+
+        Every client of one upstream (``upstream_name`` and origin) created in
+        one event loop gets the same breaker, so failures count across tool
+        calls, and the same limiter for each configured rate, so concurrent
+        calls share ``calls_per_second``. A client created outside a running
+        event loop has nothing to share with and gets its own.
+        """
+        rate = self.config.calls_per_second
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return CircuitBreaker(), _new_limiter(rate)
+        upstreams = _SHARED_CONTROLS.setdefault(loop, {})
+        controls = upstreams.setdefault(
+            (self.upstream_name, self._configured_origin), _UpstreamControls()
+        )
+        if rate not in controls.limiters:
+            controls.limiters[rate] = _new_limiter(rate)
+        return controls.circuit, controls.limiters[rate]
 
     async def __aenter__(self: _T) -> _T:
         if self._client is not None:

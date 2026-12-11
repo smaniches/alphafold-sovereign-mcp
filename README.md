@@ -486,9 +486,9 @@ See [`NOTICE`](NOTICE) for full attributions.
 ```
 clients/_base.py
   ├── Air-gap enforcement (refuses sockets when ALPHAFOLD_OFFLINE=1)
-  ├── Token-bucket rate limiting (aiolimiter)
+  ├── Token-bucket rate limiting per upstream (aiolimiter)
   ├── Exponential backoff with jitter (tenacity)
-  ├── Circuit breaker (CLOSED / OPEN / HALF_OPEN)
+  ├── Circuit breaker per upstream (CLOSED / OPEN / HALF_OPEN)
   └── HTTP/2 transport with connection pooling and keep-alive (httpx)
 
 storage/knowledge_graph.py

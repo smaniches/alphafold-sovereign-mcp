@@ -109,8 +109,9 @@ upstream 429 throttling, or the actual latency of the slowest tool.
 "works on a laptop" rather than "works at scale".
 
 **Mitigation:** ``CircuitBreaker`` and ``UpstreamConfig`` provide
-defensive primitives, but they have only been tested in unit tests
-with mocked time.
+defensive primitives (one breaker and one rate limit per upstream,
+shared across tool calls), but they have only been tested in unit
+tests with mocked time and mocked upstreams.
 
 **Planned resolution:** First real deployment will produce real
 observations to publish back to this document.

@@ -63,8 +63,9 @@ src/alphafold_sovereign/
 │
 ├── clients/             Async HTTP clients — 11 specialized clients + shared base
 │   ├── _base.py         BaseAsyncClient: httpx HTTP/2, tenacity retry with
-│   │                    jitter, aiolimiter per-host rate limiting, a circuit
-│   │                    breaker, and the offline allowlist (raises AirGapError);
+│   │                    jitter, an aiolimiter rate limit and a circuit breaker
+│   │                    per upstream (shared by all of its clients), and the
+│   │                    offline allowlist (raises AirGapError);
 │   │                    a _sha256 helper is available to callers, not auto-applied
 │   ├── alphafold.py     AlphaFold DB (prediction metadata, PDB, PAE, AlphaMissense)
 │   ├── _isoform.py      UniProtKB curated displayed-isoform verification
@@ -142,9 +143,12 @@ verified**. These mentions remain distinct from clinical assertions,
 AlphaMissense, and ACMG criterion scoring. No additional public MCP tool
 or background query is introduced.
 
-Every upstream call passes through `clients/_base.py`, which applies a
-per-host rate limit (aiolimiter), retry with exponential back-off and jitter
-(tenacity), and a per-host circuit breaker. With `ALPHAFOLD_OFFLINE=1`, egress
+Every upstream call passes through `clients/_base.py`, which applies a rate
+limit (aiolimiter), retry with exponential back-off and jitter (tenacity), and
+a circuit breaker. The rate limit and the breaker belong to the upstream, not
+to a client object: every client of one upstream in the server's event loop
+uses the same pair, so failed calls count across tool calls and concurrent
+calls share the configured rate. With `ALPHAFOLD_OFFLINE=1`, egress
 is refused at this layer before a socket is opened (`AirGapError`); the client
 layer does not transparently fall back to the knowledge graph, so a tool that
 needs fresh upstream data fails closed in offline mode.
