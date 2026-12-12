@@ -64,12 +64,6 @@ env:
       request rate from 3 to 10 per second.
     required: false
     default: ""
-  DISGENET_API_KEY:
-    description: >-
-      Sent to DisGeNET, which requires a key for every endpoint (free
-      registration).
-    required: false
-    default: ""
   ALPHAFOLD_RATE_LIMIT:
     description: >-
       Requests per second to AlphaFold DB. A value that is not a number
@@ -85,6 +79,23 @@ env:
   AFSMCP_DISABLE_KG_SEED:
     description: >-
       Any value skips opening the knowledge-graph file at startup.
+    required: false
+    default: ""
+  ALPHAFOLD_DISABLE_SOURCES:
+    description: >-
+      Comma-separated sources the server must never contact. The one
+      supported value is "disgenet"; the server does not start on any
+      other. Requests to an excluded source are refused before an HTTP
+      client is created (raising SourceDisabledError), and the two tools
+      that use DisGeNET report it as "disabled".
+    required: false
+    default: ""
+  DISGENET_API_KEY:
+    description: >-
+      Your own DisGeNET API key. DisGeNET is queried only when this is
+      set; without it the two tools that use DisGeNET report
+      "skipped_no_api_key" and send it nothing. The key is tied to a
+      DisGeNET licence, whose terms restrict commercial use.
     required: false
     default: ""
 

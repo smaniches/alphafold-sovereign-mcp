@@ -99,6 +99,34 @@ same way:
 ALPHAFOLD_OFFLINE=1 alphafold-sovereign-mcp
 ```
 
+## Excluding a source
+
+Set `ALPHAFOLD_DISABLE_SOURCES=disgenet` to refuse every request to
+DisGeNET before an HTTP client is created for it, whether or not a
+`DISGENET_API_KEY` is configured. `disgenet` is the one source that can be
+named today. The server does not start on any other value, so a misspelt
+name is never read as an exclusion.
+
+```bash
+ALPHAFOLD_DISABLE_SOURCES=disgenet alphafold-sovereign-mcp
+```
+
+`generate_variant_clinical_report` and `synthesize_protein_dossier`, the
+two tools that use DisGeNET, then report
+`data_sources_status.disgenet: "disabled"`, hold no DisGeNET data, and
+leave DisGeNET out of `data_sources` and the provenance stamp.
+
+Without the setting, DisGeNET is queried only when `DISGENET_API_KEY` is
+set. With no key the same two tools report `skipped_no_api_key` and send
+nothing to DisGeNET.
+
+A DisGeNET key is tied to a DisGeNET licence. Its publisher states that
+the free academic licence covers non-commercial use only and that a
+company needs a commercial licence
+([DISGENET support article](https://support.disgenet.com/support/solutions/articles/202000087487-do-i-need-a-commercial-license-can-i-use-disgenet-data-in-my-product-),
+read 2026-12-11). This setting does not assess the terms of any other
+source.
+
 ## Settings
 
 The server's own settings are these environment variables; there is no
@@ -110,7 +138,8 @@ honours the standard proxy variables, such as `HTTPS_PROXY`.
 | `ALPHAFOLD_OFFLINE` | `1`, `true` or `yes` (any case) refuses every outbound request before a socket is opened, except to the hosts in `ALPHAFOLD_ALLOW_HOSTS`. | Online |
 | `ALPHAFOLD_ALLOW_HOSTS` | Comma-separated host names that stay reachable when `ALPHAFOLD_OFFLINE` is set; case does not matter. It has no effect without `ALPHAFOLD_OFFLINE`: it does not restrict a server that is online. | No exceptions |
 | `NCBI_API_KEY` | Sent to NCBI E-utilities with ClinVar requests, and raises the ClinVar request rate from 3 to 10 per second. | 3 requests per second, no key sent |
-| `DISGENET_API_KEY` | Sent to DisGeNET, which requires a key for every endpoint (free registration). | DisGeNET requests go out without a key |
+| `DISGENET_API_KEY` | Sent to DisGeNET, which requires a key for every endpoint (free registration). DisGeNET is queried only when it is set. | DisGeNET is not queried; the two tools that use it report `skipped_no_api_key` |
+| `ALPHAFOLD_DISABLE_SOURCES` | Comma-separated sources the server must never contact; `disgenet` is the one supported value, and the server does not start on any other. See [Excluding a source](#excluding-a-source). | No source excluded |
 | `ALPHAFOLD_RATE_LIMIT` | Requests per second to AlphaFold DB. Read once at startup; a value that is not a number stops the server from starting. | `5` |
 | `ALPHAFOLD_KG_PATH` | Path of the SQLite knowledge-graph file. | `knowledge_graph.db` in the user data directory that `platformdirs` gives for `alphafold-sovereign` |
 | `AFSMCP_DISABLE_KG_SEED` | Any value skips opening the knowledge-graph file at startup, so the file is created only when a knowledge-graph tool first uses it. Startup inserts no example rows either way. | The file is opened, and created if missing, at startup |

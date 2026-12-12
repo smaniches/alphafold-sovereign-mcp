@@ -210,6 +210,11 @@ Shipped controls:
   refused in `clients/_base.py` before a socket is opened.
   `ALPHAFOLD_ALLOW_HOSTS` provides a comma-separated allowlist for
   partial-air-gap deployments.
+- **Source exclusion.** `ALPHAFOLD_DISABLE_SOURCES=disgenet` refuses every
+  request to DisGeNET in `clients/_base.py` before an HTTP client is created
+  for it, and the two tools that use it report `disabled`. Without a
+  `DISGENET_API_KEY` those tools do not query DisGeNET at all. The server
+  does not start on a name it cannot exclude (`server/stdio.py`).
 - **Provenance trail (capability).** The SQLite `tool_invocations` table can
   hold each tool call with input and output SHA-256 hashes and UTC timestamps,
   written insert-only via `KnowledgeGraph.log_tool_invocation`. This writer is

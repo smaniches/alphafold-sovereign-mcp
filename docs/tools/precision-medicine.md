@@ -111,6 +111,32 @@ name) it is `false`, and the symbol-keyed sources (DisGeNET, gnomAD,
 ClinVar, Ensembl) rest on the caller's assertion that the symbol belongs
 to the accession.
 
+## DisGeNET states
+
+`generate_variant_clinical_report` and `synthesize_protein_dossier` are
+the two tools that use DisGeNET. `data_sources_status.disgenet` takes one
+of these values:
+
+| Value | Meaning |
+|---|---|
+| `disabled` | `ALPHAFOLD_DISABLE_SOURCES` names `disgenet`; no request was sent |
+| `skipped_no_api_key` | no `DISGENET_API_KEY` is configured; DisGeNET rejects requests without one, so none was sent |
+| `skipped` | the tool had no gene symbol to query with |
+| `ok`, `no_data` | DisGeNET answered, with or without rows |
+| `failed`, `invalid_response` | the request failed or its content was rejected |
+
+With `disabled` or `skipped_no_api_key` the result holds no DisGeNET
+data: `disgenet_top_associations` and `disgenet_detail` are empty,
+`disgenet_score` is null, and DisGeNET is left out of `data_sources` and
+the provenance stamp. Neither state says anything about what DisGeNET
+holds for the gene.
+
+DisGeNET's publisher states that its free academic licence covers
+non-commercial use only and that a company needs a commercial licence
+([DISGENET support article](https://support.disgenet.com/support/solutions/articles/202000087487-do-i-need-a-commercial-license-can-i-use-disgenet-data-in-my-product-),
+read 2026-12-11). Set `ALPHAFOLD_DISABLE_SOURCES=disgenet` to keep it out
+of the request path; see [Installation](../installation.md#excluding-a-source).
+
 ## Recorded Open Targets identifier mapping
 
 `resolve_target` uses the Open Targets `mapIds` GraphQL operation and

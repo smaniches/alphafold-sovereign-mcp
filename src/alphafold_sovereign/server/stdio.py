@@ -55,13 +55,18 @@ def run_stdio() -> None:
 
     In offline mode FastMCP's own start-up update check is turned off
     first, so the process starts without a name lookup or a connection.
+
+    ``ALPHAFOLD_DISABLE_SOURCES`` is checked before anything else: the
+    server refuses to start when it names a source that cannot be excluded.
     """
+    disabled_sources = _checked_disabled_sources()
     offline = os.environ.get("ALPHAFOLD_OFFLINE", "").lower() in {"1", "true", "yes"}
     logger.info(
         "alphafold_sovereign.server.start",
         transport="stdio",
         offline=offline,
         allow_hosts=os.environ.get("ALPHAFOLD_ALLOW_HOSTS", ""),
+        disabled_sources=disabled_sources,
     )
     _seed_kg_at_startup()
     server = _build_server()
@@ -69,6 +74,29 @@ def run_stdio() -> None:
         _disable_framework_update_check()
     # FastMCP exposes ``.run()`` for synchronous stdio loop.
     server.run()  # type: ignore[attr-defined]
+
+
+def _checked_disabled_sources() -> list[str]:
+    """Return the sources excluded by ``ALPHAFOLD_DISABLE_SOURCES``, or stop.
+
+    A name outside ``DISABLEABLE_SOURCES`` ends the process before the server
+    starts. A misspelt name would otherwise exclude nothing while the operator
+    believes the source is off.
+    """
+    from alphafold_sovereign.clients._base import (  # noqa: PLC0415
+        _DISABLED_SOURCES,
+        DISABLEABLE_SOURCES,
+        unsupported_disabled_sources,
+    )
+
+    unsupported = unsupported_disabled_sources()
+    if unsupported:
+        raise SystemExit(
+            "ALPHAFOLD_DISABLE_SOURCES names a source that cannot be excluded: "
+            f"{', '.join(unsupported)}. Sources that can be excluded: "
+            f"{', '.join(sorted(DISABLEABLE_SOURCES))}. The server did not start."
+        )
+    return sorted(_DISABLED_SOURCES)
 
 
 def _disable_framework_update_check() -> None:

@@ -52,7 +52,7 @@ configured origin.
 | `www.ebi.ac.uk` | MONDO through OLS4 | Disease terms, hierarchy, cross-references | MONDO ID, disease search text, ICD-10, OMIM or Orphanet code |
 | `www.ebi.ac.uk` | ChEMBL | Drug targets, approved drugs, indications | UniProt accession, ChEMBL ID, disease ID or name |
 | `www.ebi.ac.uk` | PDBe | Residue-level literature annotations, only when requested | UniProt accession and residue number |
-| `api.disgenet.com` | DisGeNET | Gene-disease association scores | Gene symbol |
+| `api.disgenet.com` | DisGeNET | Gene-disease association scores, only when `DISGENET_API_KEY` is set and the source is not excluded | Gene symbol |
 
 Every request carries a `User-Agent` header naming this software, its
 version, and its repository URL. If you set `NCBI_API_KEY` or
@@ -62,6 +62,18 @@ also sees the network address the request comes from.
 
 These services are operated by third parties. This project does not
 control how they handle the requests they receive.
+
+### Excluding a source
+
+DisGeNET is contacted only when `DISGENET_API_KEY` is set. Without a key
+the two tools that use it report `skipped_no_api_key`, and the gene
+symbol is not sent to `api.disgenet.com`.
+
+With `ALPHAFOLD_DISABLE_SOURCES=disgenet` set when the server starts, the
+shared client refuses every request to DisGeNET before an HTTP client is
+created for it, whether or not a key is configured, and the same two
+tools report `disabled`. `disgenet` is the one source that can be named;
+the server does not start on any other value.
 
 ### Offline mode
 

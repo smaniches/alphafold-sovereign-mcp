@@ -28,6 +28,11 @@ Important caveats:
 * The "composite repurposing score" returned by
   `find_drug_repurposing_candidates` is ``OT evidence × ChEMBL max
   clinical phase``. It is a ranking aid, not an efficacy prediction.
+* DisGeNET is queried by `generate_variant_clinical_report` and
+  `synthesize_protein_dossier` only when a ``DISGENET_API_KEY`` is configured
+  and ``ALPHAFOLD_DISABLE_SOURCES`` does not name ``disgenet``. Otherwise
+  ``data_sources_status.disgenet`` is ``skipped_no_api_key`` or ``disabled``,
+  no request is sent, and DisGeNET is left out of ``data_sources``.
 """
 
 from __future__ import annotations
@@ -42,6 +47,7 @@ import structlog
 from pydantic import BaseModel, ConfigDict, Field
 
 from alphafold_sovereign import __version__
+from alphafold_sovereign.clients._base import is_source_disabled
 from alphafold_sovereign.clients.alphafold import (
     AlphaFoldClient,
     _afdb_version_label,
@@ -110,6 +116,21 @@ def _disgenet() -> DisGeNETClient:
     if "disgenet" not in _CLIENTS:
         _CLIENTS["disgenet"] = DisGeNETClient()
     return cast("DisGeNETClient", _CLIENTS["disgenet"])
+
+
+def _disgenet_exclusion() -> str | None:
+    """Return why DisGeNET is not queried, or ``None`` when it is.
+
+    ``disabled``: ``ALPHAFOLD_DISABLE_SOURCES`` names it, so no client is
+    created for it. ``skipped_no_api_key``: no ``DISGENET_API_KEY`` is
+    configured; DisGeNET rejects requests without one, so none is sent and
+    the gene symbol does not leave the process.
+    """
+    if is_source_disabled(DisGeNETClient.upstream_name):
+        return "disabled"
+    if not _disgenet().has_api_key:
+        return "skipped_no_api_key"
+    return None
 
 
 def _chembl() -> ChEMBLClient:
@@ -690,8 +711,17 @@ async def _unresolved(exc: Exception) -> Any:
     raise exc
 
 
+# ``data_sources_status.disgenet`` values that mean the source is excluded by
+# configuration, as opposed to skipped for want of an identifier.
+_DISGENET_EXCLUDED = frozenset({"disabled", "skipped_no_api_key"})
+
+
 class _Skipped:
-    """Marker for a source intentionally not queried (no identifier to query with)."""
+    """Marker for a source intentionally not queried.
+
+    Either there is no identifier to query with, or the source is excluded
+    by configuration (see ``_disgenet_exclusion``).
+    """
 
 
 _SKIPPED = _Skipped()
@@ -743,6 +773,10 @@ async def generate_variant_clinical_report(
     single HGVS variant into one structured research report. It preserves
     source classifications and computational observations separately; it
     does not assign an independent clinical tier or establish ACMG criteria.
+    DisGeNET is one of the seven only when a ``DISGENET_API_KEY`` is
+    configured and ``ALPHAFOLD_DISABLE_SOURCES`` does not name ``disgenet``;
+    otherwise ``data_sources_status.disgenet`` is ``skipped_no_api_key`` or
+    ``disabled`` and no request is sent to it.
 
     1. **Ensembl VEP** — functional consequence, VEP's protein-level HGVS
        (``hgvsp``), SIFT and PolyPhen predictions
@@ -870,8 +904,11 @@ async def generate_variant_clinical_report(
             gene_lookup_failed = True
             source_status["ensembl_gene_lookup"] = "failed"
 
+        disgenet_exclusion = _disgenet_exclusion()
         tasks: list[Any] = [
-            _disgenet().gene_disease_associations(gene_symbol, min_score=0.1, limit=5),
+            _skipped()
+            if disgenet_exclusion
+            else _disgenet().gene_disease_associations(gene_symbol, min_score=0.1, limit=5),
         ]
         if ensembl_id:
             tasks.append(_opentargets().associated_diseases(ensembl_id, limit=5))
@@ -883,7 +920,10 @@ async def generate_variant_clinical_report(
             tasks.append(_empty_list())
 
         results = await asyncio.gather(*tasks, return_exceptions=True)
-        disgenet_assocs = _checked_rows("disgenet", results[0])
+        if disgenet_exclusion:
+            source_status["disgenet"] = disgenet_exclusion
+        else:
+            disgenet_assocs = _checked_rows("disgenet", results[0])
         if not ensembl_id:
             source_status["open_targets"] = (
                 "skipped_upstream_failed" if gene_lookup_failed else "skipped_no_gene_id"
@@ -1103,6 +1143,8 @@ async def generate_variant_clinical_report(
         "disgenet": "https://www.disgenet.com",
         "chembl": "https://www.ebi.ac.uk/chembl/",
     }
+    if source_status.get("disgenet") in _DISGENET_EXCLUDED:
+        del report["data_sources"]["disgenet"]
     if params.include_literature_evidence:
         report["data_sources"]["pdbe_iucr_literature"] = (
             "https://www.ebi.ac.uk/pdbe/api/v2/uniprot/llm_annotations/summary/"
@@ -1371,7 +1413,11 @@ async def synthesize_protein_dossier(
 
     Sources fused in parallel:
       - **Open Targets**: disease associations + tractability + drug count
-      - **DisGeNET**: curated GDA scores with publication counts
+      - **DisGeNET**: curated GDA scores with publication counts. Queried
+        only when a ``DISGENET_API_KEY`` is configured and
+        ``ALPHAFOLD_DISABLE_SOURCES`` does not name ``disgenet``; otherwise
+        ``data_sources_status.disgenet`` is ``skipped_no_api_key`` or
+        ``disabled`` and the dossier holds no DisGeNET data.
       - **ChEMBL**: approved drugs + MoA + bioactivity
       - **gnomAD**: population constraint (pLI, LOEUF, mis_z)
       - **ClinVar**: pathogenic variants in this gene
@@ -1448,6 +1494,7 @@ async def synthesize_protein_dossier(
     # Parallel evidence gathering
     # When resolution failed, the Open Targets sources inherit that failure
     # instead of being queried with an empty identifier and read as no data.
+    disgenet_exclusion = _disgenet_exclusion()
     tasks: dict[str, Any] = {
         "ot_diseases": _ot_source_task(
             lambda eid: _opentargets().associated_diseases(eid, limit=10),
@@ -1457,7 +1504,9 @@ async def synthesize_protein_dossier(
         "ot_tractability": _ot_source_task(
             _opentargets().drug_count_and_tractability, ensembl_id, ot_resolve_error
         ),
-        "disgenet": _disgenet().gene_disease_associations(sym, min_score=0.1, limit=10),
+        "disgenet": _skipped()
+        if disgenet_exclusion
+        else _disgenet().gene_disease_associations(sym, min_score=0.1, limit=10),
         "gene_constraint": _gnomad().gene_constraint(sym),
         "clinvar_variants": _clinvar().search_gene(sym, limit=5),
         "ensembl_gene": _ensembl().gene_lookup(sym),
@@ -1486,6 +1535,8 @@ async def synthesize_protein_dossier(
         return "ok" if value else "no_data"
 
     source_status = {key: _source_state(value) for key, value in zip(tasks.keys(), gathered)}
+    if disgenet_exclusion:
+        source_status["disgenet"] = disgenet_exclusion
     results: dict[str, Any] = {
         k: (v if isinstance(v, (dict, list)) else None) for k, v in zip(tasks.keys(), gathered)
     }
@@ -1684,6 +1735,8 @@ async def synthesize_protein_dossier(
         "ensembl": "https://rest.ensembl.org",
         "alphafold_db": "https://alphafold.ebi.ac.uk",
     }
+    if disgenet_exclusion:
+        del dossier["data_sources"]["disgenet"]
     # Stamp the upstreams actually fused into the dossier (see data_sources
     # above), not tool parameters. ClinVar / Ensembl / DisGeNET serve current
     # releases and are not pinned to a version here.
@@ -1694,7 +1747,7 @@ async def synthesize_protein_dossier(
         alphafold_db=_afdb_version_label(afdb_versions),
         clinvar="current",
         ensembl="current",
-        disgenet="current",
+        disgenet="" if disgenet_exclusion else "current",
     )
 
     log.info("complete.dossier", tier=tier)

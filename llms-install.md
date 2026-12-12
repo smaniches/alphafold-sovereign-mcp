@@ -50,9 +50,17 @@ server with sensible defaults. The following variables are optional:
 - `ALPHAFOLD_ALLOW_HOSTS` — comma-separated host names that stay reachable
   when `ALPHAFOLD_OFFLINE` is set. It has no effect without
   `ALPHAFOLD_OFFLINE`: it does not restrict a server that is online.
+- `ALPHAFOLD_DISABLE_SOURCES` — comma-separated sources the server must never
+  contact. The one supported value is `disgenet`; the server does not start
+  on any other. The two tools that use DisGeNET
+  (`generate_variant_clinical_report`, `synthesize_protein_dossier`) then
+  report `data_sources_status.disgenet: "disabled"`.
+- `DISGENET_API_KEY` — your own DisGeNET API key. DisGeNET is queried only
+  when this is set; without it those two tools report `skipped_no_api_key`
+  and send DisGeNET nothing. The key is tied to a DisGeNET licence, whose
+  terms restrict commercial use.
 - `NCBI_API_KEY` — sent to NCBI E-utilities with ClinVar requests; raises the
   ClinVar request rate from 3 to 10 per second.
-- `DISGENET_API_KEY` — DisGeNET requires a key for every endpoint.
 - `ALPHAFOLD_RATE_LIMIT` — requests per second to AlphaFold DB (default 5).
 - `ALPHAFOLD_KG_PATH` — path of the SQLite knowledge-graph file.
 - `AFSMCP_DISABLE_KG_SEED` — any value skips opening the knowledge-graph file

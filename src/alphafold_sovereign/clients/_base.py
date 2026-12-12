@@ -14,6 +14,9 @@ wires together:
 - An outbound-host allow-list that blocks all egress when
   ``ALPHAFOLD_OFFLINE=1`` is set (raising ``AirGapError`` before a
   socket is opened)
+- A per-source exclusion list, ``ALPHAFOLD_DISABLE_SOURCES``, that refuses
+  every request to a named upstream (raising ``SourceDisabledError``
+  before an HTTP client is created)
 - A per-client origin guard that rejects cross-origin requests and redirects
 - A ``_sha256`` static helper available to callers for content hashing
   (not invoked automatically on responses)
@@ -24,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+import re
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -70,6 +74,44 @@ _OFFLINE_MODE: bool = os.environ.get("ALPHAFOLD_OFFLINE", "").lower() in {
 _ALWAYS_ALLOWED: frozenset[str] = frozenset(
     h.strip().lower() for h in os.environ.get("ALPHAFOLD_ALLOW_HOSTS", "").split(",")
 ) - {""}
+
+
+def source_id(upstream_name: str) -> str:
+    """Return the configuration identifier of an upstream.
+
+    The identifier is the client's ``upstream_name`` in lower case with every
+    run of other characters replaced by one underscore: ``"disgenet"`` stays
+    ``"disgenet"`` and ``"AlphaFold DB"`` becomes ``"alphafold_db"``.
+    """
+    return re.sub(r"[^a-z0-9]+", "_", upstream_name.lower()).strip("_")
+
+
+# ---------------------------------------------------------------------------
+# Source exclusion: every upstream named in ALPHAFOLD_DISABLE_SOURCES is
+# refused before an HTTP client is created for it. Read once at import, like
+# the air-gap settings above.
+# ---------------------------------------------------------------------------
+_DISABLED_SOURCES: frozenset[str] = frozenset(
+    source_id(name) for name in os.environ.get("ALPHAFOLD_DISABLE_SOURCES", "").split(",")
+) - {""}
+
+# Sources that may be named in ALPHAFOLD_DISABLE_SOURCES. A source belongs here
+# once every tool that queries it reports the exclusion as ``disabled`` and
+# leaves the source out of its output, so an excluded source is never read as
+# a failed request or as an empty result. ``unsupported_disabled_sources``
+# lets the server refuse to start on any other name, a misspelling included.
+DISABLEABLE_SOURCES: frozenset[str] = frozenset({"disgenet"})
+
+
+def is_source_disabled(upstream_name: str) -> bool:
+    """Whether ``ALPHAFOLD_DISABLE_SOURCES`` excludes this upstream."""
+    return source_id(upstream_name) in _DISABLED_SOURCES
+
+
+def unsupported_disabled_sources() -> list[str]:
+    """Names in ``ALPHAFOLD_DISABLE_SOURCES`` that are not ``DISABLEABLE_SOURCES``."""
+    return sorted(_DISABLED_SOURCES - DISABLEABLE_SOURCES)
+
 
 _USER_AGENT = (
     f"alphafold-sovereign-mcp/{__version__} (+https://github.com/smaniches/alphafold-sovereign-mcp)"
@@ -151,6 +193,10 @@ class UpstreamError(Exception):
 
 class AirGapError(Exception):
     """Raised when a network call is attempted in offline mode."""
+
+
+class SourceDisabledError(Exception):
+    """Raised before dispatch when ``ALPHAFOLD_DISABLE_SOURCES`` excludes the upstream."""
 
 
 class UpstreamOriginError(Exception):
@@ -283,6 +329,13 @@ class BaseAsyncClient:
         json: Any = None,
         extra_headers: dict[str, str] | None = None,
     ) -> httpx.Response:
+        # Checked first, so an excluded source never gets an HTTP client,
+        # a connection pool or a name lookup.
+        if is_source_disabled(self.upstream_name):
+            raise SourceDisabledError(
+                f"{self.upstream_name} is excluded by ALPHAFOLD_DISABLE_SOURCES; "
+                "no request was sent."
+            )
         if self._client is None:
             await self.__aenter__()
         assert self._client is not None  # narrow type for mypy after lazy init
