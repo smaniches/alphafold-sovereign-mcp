@@ -47,8 +47,18 @@ server with sensible defaults. The following variables are optional:
   with an error when that request is blocked; with Ensembl allowlisted
   but not AlphaFold DB, it returns sequence identity only and does not
   say that the AlphaFold DB request was blocked.
-- `ALPHAFOLD_ALLOW_HOSTS` — comma-separated allowlist of upstream hostnames the
-  server may contact.
+- `ALPHAFOLD_ALLOW_HOSTS` — comma-separated host names that stay reachable
+  when `ALPHAFOLD_OFFLINE` is set. It has no effect without
+  `ALPHAFOLD_OFFLINE`: it does not restrict a server that is online.
+- `NCBI_API_KEY` — sent to NCBI E-utilities with ClinVar requests; raises the
+  ClinVar request rate from 3 to 10 per second.
+- `DISGENET_API_KEY` — DisGeNET requires a key for every endpoint.
+- `ALPHAFOLD_RATE_LIMIT` — requests per second to AlphaFold DB (default 5).
+- `ALPHAFOLD_KG_PATH` — path of the SQLite knowledge-graph file.
+- `AFSMCP_DISABLE_KG_SEED` — any value skips opening the knowledge-graph file
+  at startup.
+
+[Settings](docs/installation.md#settings) describes each one, with defaults.
 
 ## Verifying the install
 

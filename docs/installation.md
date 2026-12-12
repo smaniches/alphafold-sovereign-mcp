@@ -98,3 +98,23 @@ same way:
 ```bash
 ALPHAFOLD_OFFLINE=1 alphafold-sovereign-mcp
 ```
+
+## Settings
+
+The server's own settings are these environment variables; there is no
+configuration file, and none of them is required. The HTTP client also
+honours the standard proxy variables, such as `HTTPS_PROXY`.
+
+| Variable | Effect | When unset |
+|---|---|---|
+| `ALPHAFOLD_OFFLINE` | `1`, `true` or `yes` (any case) refuses every outbound request before a socket is opened, except to the hosts in `ALPHAFOLD_ALLOW_HOSTS`. | Online |
+| `ALPHAFOLD_ALLOW_HOSTS` | Comma-separated host names that stay reachable when `ALPHAFOLD_OFFLINE` is set; case does not matter. It has no effect without `ALPHAFOLD_OFFLINE`: it does not restrict a server that is online. | No exceptions |
+| `NCBI_API_KEY` | Sent to NCBI E-utilities with ClinVar requests, and raises the ClinVar request rate from 3 to 10 per second. | 3 requests per second, no key sent |
+| `DISGENET_API_KEY` | Sent to DisGeNET, which requires a key for every endpoint (free registration). | DisGeNET requests go out without a key |
+| `ALPHAFOLD_RATE_LIMIT` | Requests per second to AlphaFold DB. Read once at startup; a value that is not a number stops the server from starting. | `5` |
+| `ALPHAFOLD_KG_PATH` | Path of the SQLite knowledge-graph file. | `knowledge_graph.db` in the user data directory that `platformdirs` gives for `alphafold-sovereign` |
+| `AFSMCP_DISABLE_KG_SEED` | Any value skips opening the knowledge-graph file at startup, so the file is created only when a knowledge-graph tool first uses it. Startup inserts no example rows either way. | The file is opened, and created if missing, at startup |
+
+The two API keys are read from the environment only. They are sent to
+their own service and to no other host; see the
+[threat model](threat-model.md) (T05).

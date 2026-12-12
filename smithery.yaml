@@ -53,9 +53,38 @@ env:
     default: ""
   ALPHAFOLD_ALLOW_HOSTS:
     description: >-
-      Comma-separated allowlist of upstream hostnames the server may
-      contact. If unset, all listed upstreams are reachable. Used in
-      sovereign / partial-air-gap deployments.
+      Comma-separated host names that stay reachable when
+      ALPHAFOLD_OFFLINE is set. It has no effect without
+      ALPHAFOLD_OFFLINE: it does not restrict a server that is online.
+    required: false
+    default: ""
+  NCBI_API_KEY:
+    description: >-
+      Sent to NCBI E-utilities with ClinVar requests; raises the ClinVar
+      request rate from 3 to 10 per second.
+    required: false
+    default: ""
+  DISGENET_API_KEY:
+    description: >-
+      Sent to DisGeNET, which requires a key for every endpoint (free
+      registration).
+    required: false
+    default: ""
+  ALPHAFOLD_RATE_LIMIT:
+    description: >-
+      Requests per second to AlphaFold DB. A value that is not a number
+      stops the server from starting.
+    required: false
+    default: "5"
+  ALPHAFOLD_KG_PATH:
+    description: >-
+      Path of the SQLite knowledge-graph file. Unset, it is
+      knowledge_graph.db in the platform's user data directory.
+    required: false
+    default: ""
+  AFSMCP_DISABLE_KG_SEED:
+    description: >-
+      Any value skips opening the knowledge-graph file at startup.
     required: false
     default: ""
 

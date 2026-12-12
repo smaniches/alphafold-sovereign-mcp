@@ -295,6 +295,10 @@ Try asking, for example: *"Triage BRCA1 c.5266dupC"* or *"Assess EGFR
 as a drug target"*. See [`examples/`](examples/) for source-retrieval workflow
 guidance. The previous illustrative clinical-session transcripts were retired.
 
+No setting is required. The environment variables the server reads (offline
+mode, API keys, rate limit, knowledge-graph path) are listed under
+[Settings](docs/installation.md#settings); there is no configuration file.
+
 ### Offline mode
 
 ```bash

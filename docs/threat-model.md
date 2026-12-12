@@ -57,9 +57,10 @@ Three trust boundaries:
    `tools/call` the client sends.
 2. **Server → Local SQLite**: same-host. The DB file is at a path
    controlled by `platformdirs`; permissions follow the OS user.
-3. **Server → Upstream APIs**: outbound HTTPS. The server can be
-   pinned via `ALPHAFOLD_ALLOW_HOSTS` or disabled entirely via
-   `ALPHAFOLD_OFFLINE=1`.
+3. **Server → Upstream APIs**: outbound HTTPS. `ALPHAFOLD_OFFLINE=1`
+   refuses every outbound request, except to the hosts listed in
+   `ALPHAFOLD_ALLOW_HOSTS`. Without `ALPHAFOLD_OFFLINE`, every upstream
+   is reachable and `ALPHAFOLD_ALLOW_HOSTS` has no effect.
 
 ## STRIDE table
 
