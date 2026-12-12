@@ -100,8 +100,11 @@ false to true on
 
 Three more tools reported `success` after a lookup had failed, and one of
 them also when its identifier did not resolve. The correction removed no
-tool, parameter or output key, and changed no parameter's type, default or
-constraint.
+tool or parameter and changed no parameter's type, default or constraint.
+A `success` answer keeps every key it had; the `not_found` answer of
+`get_target_diseases` is new and has its own keys (`status`, `uniprot_id`,
+`message`), like the `not_found` answers of `lookup_disease` and
+`resolve_icd10_to_mondo`.
 
 | Tool | Field | In 1.6.0 | Afterwards |
 |---|---|---|---|
