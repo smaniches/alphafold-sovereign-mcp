@@ -14,7 +14,11 @@ from fastmcp.exceptions import ToolError
 
 from alphafold_sovereign.clients import _base
 from alphafold_sovereign.clients.hpo import DiseaseByPhenotype
-from alphafold_sovereign.clients.opentargets import AmbiguousTargetError, DiseaseNotFoundError
+from alphafold_sovereign.clients.opentargets import (
+    AmbiguousTargetError,
+    DiseaseNotFoundError,
+    TargetNotFoundError,
+)
 from alphafold_sovereign.domain.disease import (
     DiseaseRecord,
     PathogenicityClass,
@@ -2109,6 +2113,31 @@ async def test_uniprot_to_ensembl_does_not_hide_a_failed_mapping(
     monkeypatch.setattr("alphafold_sovereign.tools.disease._get_ot_client", lambda: mock_ot)
     with pytest.raises(type(failure)):
         await _uniprot_to_ensembl("P00001")
+
+
+async def test_get_target_diseases_reports_an_unknown_ensembl_id_as_not_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A caller-supplied Ensembl ID that Open Targets lacks is not a target without diseases."""
+    mock_client = MagicMock()
+    mock_client.associated_diseases = AsyncMock(
+        side_effect=TargetNotFoundError("Open Targets has no target ENSG00000000000")
+    )
+    _patch_client_class(
+        monkeypatch, "alphafold_sovereign.tools.disease.OpenTargetsClient", mock_client
+    )
+
+    parsed = json.loads(
+        await get_target_diseases(
+            TargetDiseaseInput(uniprot_id="P38398", ensembl_id="ENSG00000000000")
+        )
+    )
+
+    assert parsed["status"] == "not_found"
+    assert parsed["ensembl_id"] == "ENSG00000000000"
+    assert "not evidence that the protein has no disease associations" in parsed["message"]
+    assert "total_returned" not in parsed
+    assert mock_client.associated_diseases.await_args.kwargs["require_known"] is True
 
 
 async def test_get_target_diseases_reports_an_unmapped_accession_as_not_found(

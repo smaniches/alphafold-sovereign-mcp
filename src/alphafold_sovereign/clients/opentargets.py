@@ -33,6 +33,14 @@ class DiseaseNotFoundError(LookupError):
     """
 
 
+class TargetNotFoundError(LookupError):
+    """Open Targets holds no target record under the queried Ensembl gene ID.
+
+    The target-side counterpart of ``DiseaseNotFoundError``, raised only when
+    the caller asks for it.
+    """
+
+
 class AmbiguousTargetError(ValueError):
     """More than one Open Targets target exactly matches the queried identifier.
 
@@ -249,12 +257,16 @@ class OpenTargetsClient(BaseAsyncClient):
         ensembl_id: str,
         *,
         limit: int = 20,
+        require_known: bool = False,
     ) -> list[TargetEvidenceScore]:
         """Return the top diseases associated with a target (by evidence score).
 
         Args:
             ensembl_id: Ensembl gene ID, e.g. ``'ENSG00000012048'`` (BRCA1).
             limit: Maximum disease associations to return.
+            require_known: Raise ``TargetNotFoundError`` when Open Targets has
+                no target with this ID, instead of returning an empty list
+                that reads like a target without associated diseases.
 
         Returns:
             List of ``TargetEvidenceScore`` sorted by overall score descending.
@@ -267,7 +279,10 @@ class OpenTargetsClient(BaseAsyncClient):
             _ASSOCIATED_DISEASES_QUERY,
             {"ensemblId": ensembl_id, "page": {"index": 0, "size": limit}},
         )
-        target = data.get("target") or {}
+        target = data.get("target")
+        if target is None and require_known:
+            raise TargetNotFoundError(f"Open Targets has no target {ensembl_id}")
+        target = target or {}
         symbol: str = target.get("approvedSymbol", "")
         uniprot_id = self._extract_uniprot(target.get("proteinIds", []))
         drug_count = _observed_drug_count(target)

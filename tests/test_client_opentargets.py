@@ -16,6 +16,7 @@ from alphafold_sovereign.clients._base import UpstreamError
 from alphafold_sovereign.clients.opentargets import (
     DiseaseNotFoundError,
     OpenTargetsClient,
+    TargetNotFoundError,
     _observed_drug_count,
     _observed_score,
     _observed_tractable,
@@ -312,7 +313,9 @@ async def test_associated_diseases_no_target_data(
     )
     async with OpenTargetsClient() as client:
         scores = await client.associated_diseases("ENSG_BAD")
-    assert scores == []
+        assert scores == []
+        with pytest.raises(TargetNotFoundError, match="Open Targets has no target ENSG_BAD"):
+            await client.associated_diseases("ENSG_BAD", require_known=True)
 
 
 async def test_associated_diseases_clamps_limit_high(

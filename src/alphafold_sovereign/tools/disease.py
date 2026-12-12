@@ -33,7 +33,11 @@ from alphafold_sovereign.clients.ensembl import EnsemblClient
 from alphafold_sovereign.clients.gnomad import GnomADClient
 from alphafold_sovereign.clients.hpo import HPOClient
 from alphafold_sovereign.clients.mondo import MONDOClient
-from alphafold_sovereign.clients.opentargets import DiseaseNotFoundError, OpenTargetsClient
+from alphafold_sovereign.clients.opentargets import (
+    DiseaseNotFoundError,
+    OpenTargetsClient,
+    TargetNotFoundError,
+)
 from alphafold_sovereign.server.app import mcp
 
 if TYPE_CHECKING:
@@ -824,6 +828,7 @@ async def get_target_diseases(params: TargetDiseaseInput) -> str:
             disease_scores = await ot.associated_diseases(
                 ensembl_id,
                 limit=params.limit,
+                require_known=True,
             )
 
         return json.dumps(
@@ -837,6 +842,18 @@ async def get_target_diseases(params: TargetDiseaseInput) -> str:
             indent=2,
         ) + _provenance(open_targets="OT-platform-live-release-unverified")
 
+    except TargetNotFoundError:
+        return json.dumps(
+            {
+                "status": "not_found",
+                "uniprot_id": params.uniprot_id,
+                "ensembl_id": ensembl_id,
+                "message": (
+                    "Open Targets has no target with this Ensembl gene ID. This is not "
+                    "evidence that the protein has no disease associations."
+                ),
+            }
+        )
     except Exception as exc:
         logger.error("get_target_diseases_failed", uniprot=params.uniprot_id, error=str(exc))
         _raise_tool_error("get_target_diseases", exc)
