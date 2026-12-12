@@ -98,15 +98,17 @@ false to true on
 
 ## Output changes after 1.6.0
 
-Two more tools reported `success` after a lookup had failed. The correction
-removed no tool, parameter or output key, and changed no parameter's type,
-default or constraint.
+Three more tools reported `success` after a lookup had failed, and one of
+them also when its identifier did not resolve. The correction removed no
+tool, parameter or output key, and changed no parameter's type, default or
+constraint.
 
 | Tool | Field | In 1.6.0 | Afterwards |
 |---|---|---|---|
 | `get_gene_phenotype_profile` | `status` | `success` whenever Ensembl answered, also when the HPO or the gnomAD request had failed | `success`, `partial` when one of the two failed and the other answered, `error` when every attempted lookup failed |
 | `get_gene_phenotype_profile` | provenance footer | always named HPO and gnomAD | names Ensembl, which resolves the symbol, and names HPO and gnomAD only when they were queried |
 | `phenotype_to_structures` | `status` | `success` whenever HPO answered, also when every later lookup had failed | `success`, `partial` when the lookups of some diseases failed, `error` when those of every annotated disease failed |
+| `get_target_diseases` | `status` | `success`, with `ensembl_id: ""`, `total_returned: 0` and no diseases, when Open Targets had no target for the UniProt accession, when the mapping was ambiguous, and when only the mapping request failed | `not_found`, with a `message` and without `total_returned` or `diseases`, when Open Targets has no target for the accession; a tool error when the mapping request failed or the mapping was ambiguous |
 
 A failed HPO request used to leave an empty `phenotypes` list, and a failed
 MONDO or Open Targets request used to drop its disease from `result`, in

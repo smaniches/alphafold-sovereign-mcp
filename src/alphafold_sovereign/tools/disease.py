@@ -777,6 +777,11 @@ async def get_target_diseases(params: TargetDiseaseInput) -> str:
     Accepts a UniProt accession and returns the full disease landscape
     for that target — essential for target-validation and indication-expansion.
 
+    When Open Targets has no target for the accession, ``status`` is
+    ``not_found`` and no associations are queried: that is not evidence
+    that the protein has none. A failed or ambiguous mapping is a tool
+    error.
+
     Example: ``get_target_diseases(uniprot_id='P04637')``
     returns all diseases associated with TP53 / p53.
     """
@@ -784,6 +789,18 @@ async def get_target_diseases(params: TargetDiseaseInput) -> str:
         ensembl_id = params.ensembl_id
         if not ensembl_id:
             ensembl_id = await _uniprot_to_ensembl(params.uniprot_id)
+        if not ensembl_id:
+            return json.dumps(
+                {
+                    "status": "not_found",
+                    "uniprot_id": params.uniprot_id,
+                    "message": (
+                        "Open Targets has no target for this UniProt accession, so no "
+                        "disease associations were queried. This is not evidence that "
+                        "the protein has none: Open Targets covers human targets."
+                    ),
+                }
+            )
 
         async with OpenTargetsClient() as ot:
             disease_scores = await ot.associated_diseases(
@@ -1631,15 +1648,16 @@ def _get_ot_client() -> OpenTargetsClient:
 async def _uniprot_to_ensembl(uniprot_id: str) -> str:
     """Resolve UniProt accession to Ensembl gene ID via Open Targets search.
 
+    Returns ``""`` only when Open Targets has no target for the accession. A
+    failed request, a malformed answer and an ambiguous mapping raise: none of
+    them shows that the accession has no target.
+
     Routes through OpenTargetsClient so the request shares the client's
     rate limiter, retry policy, circuit breaker, and air-gap enforcement.
     Uses a module-level singleton to avoid per-call connection overhead.
     """
-    try:
-        resolved = await _get_ot_client().resolve_target(uniprot_id)
-        return resolved.get("ensembl_id", "")
-    except Exception:
-        return ""
+    resolved = await _get_ot_client().resolve_target(uniprot_id)
+    return resolved.get("ensembl_id", "")
 
 
 def _parse_clinvar_class(raw: str) -> PathogenicityClass:

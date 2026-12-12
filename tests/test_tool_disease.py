@@ -14,6 +14,7 @@ from fastmcp.exceptions import ToolError
 
 from alphafold_sovereign.clients import _base
 from alphafold_sovereign.clients.hpo import DiseaseByPhenotype
+from alphafold_sovereign.clients.opentargets import AmbiguousTargetError
 from alphafold_sovereign.domain.disease import (
     DiseaseRecord,
     PathogenicityClass,
@@ -816,7 +817,7 @@ async def test_get_target_diseases_via_uniprot_lookup(monkeypatch: pytest.Monkey
 async def test_get_target_diseases_error(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "alphafold_sovereign.tools.disease._uniprot_to_ensembl",
-        AsyncMock(return_value=""),
+        AsyncMock(return_value="ENSG_lookup"),
     )
     mock_client = MagicMock()
     mock_client.associated_diseases = AsyncMock(side_effect=RuntimeError("bad"))
@@ -2014,12 +2015,69 @@ async def test_uniprot_to_ensembl_no_match(monkeypatch: pytest.MonkeyPatch) -> N
     assert out == ""
 
 
-async def test_uniprot_to_ensembl_exception(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    "failure",
+    [
+        RuntimeError("oops"),
+        ValueError("Open Targets mapIds response is missing a valid mapping"),
+        AmbiguousTargetError("Open Targets target mapping is ambiguous"),
+    ],
+)
+async def test_uniprot_to_ensembl_does_not_hide_a_failed_mapping(
+    monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    """Only "no target" is an empty answer; a failure is not evidence of absence."""
     mock_ot = MagicMock()
-    mock_ot.resolve_target = AsyncMock(side_effect=RuntimeError("oops"))
+    mock_ot.resolve_target = AsyncMock(side_effect=failure)
     monkeypatch.setattr("alphafold_sovereign.tools.disease._get_ot_client", lambda: mock_ot)
-    out = await _uniprot_to_ensembl("P00001")
-    assert out == ""
+    with pytest.raises(type(failure)):
+        await _uniprot_to_ensembl("P00001")
+
+
+async def test_get_target_diseases_reports_an_unmapped_accession_as_not_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mock_ot = MagicMock()
+    mock_ot.resolve_target = AsyncMock(return_value={})
+    monkeypatch.setattr("alphafold_sovereign.tools.disease._get_ot_client", lambda: mock_ot)
+    associations = MagicMock()
+    associations.associated_diseases = AsyncMock(return_value=[])
+    _patch_client_class(
+        monkeypatch, "alphafold_sovereign.tools.disease.OpenTargetsClient", associations
+    )
+
+    parsed = json.loads(await get_target_diseases(TargetDiseaseInput(uniprot_id="P0A7V0")))
+
+    assert parsed["status"] == "not_found"
+    assert parsed["uniprot_id"] == "P0A7V0"
+    assert "not evidence that the protein has none" in parsed["message"]
+    assert "total_returned" not in parsed
+    assert "diseases" not in parsed
+    associations.associated_diseases.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("failure", "text"),
+    [
+        (RuntimeError("upstream down"), "upstream down"),
+        (AmbiguousTargetError("Open Targets target mapping is ambiguous"), "ambiguous"),
+    ],
+)
+async def test_get_target_diseases_raises_when_the_mapping_fails(
+    monkeypatch: pytest.MonkeyPatch, failure: Exception, text: str
+) -> None:
+    mock_ot = MagicMock()
+    mock_ot.resolve_target = AsyncMock(side_effect=failure)
+    monkeypatch.setattr("alphafold_sovereign.tools.disease._get_ot_client", lambda: mock_ot)
+    associations = MagicMock()
+    associations.associated_diseases = AsyncMock(return_value=[])
+    _patch_client_class(
+        monkeypatch, "alphafold_sovereign.tools.disease.OpenTargetsClient", associations
+    )
+
+    with pytest.raises(ToolError, match=text):
+        await get_target_diseases(TargetDiseaseInput(uniprot_id="P38398"))
+    associations.associated_diseases.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
