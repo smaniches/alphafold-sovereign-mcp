@@ -21,7 +21,7 @@ import asyncio
 import json
 import re
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 import structlog
 from fastmcp.exceptions import ToolError
@@ -33,7 +33,7 @@ from alphafold_sovereign.clients.ensembl import EnsemblClient
 from alphafold_sovereign.clients.gnomad import GnomADClient
 from alphafold_sovereign.clients.hpo import HPOClient
 from alphafold_sovereign.clients.mondo import MONDOClient
-from alphafold_sovereign.clients.opentargets import OpenTargetsClient
+from alphafold_sovereign.clients.opentargets import DiseaseNotFoundError, OpenTargetsClient
 from alphafold_sovereign.server.app import mcp
 
 if TYPE_CHECKING:
@@ -338,6 +338,15 @@ def _provenance(**sources: str) -> str:
     ts = datetime.now(timezone.utc).isoformat()
     src_str = " | ".join(f"{k}={v}" for k, v in sources.items() if v)
     return f"\n\n---\n*AlphaFold Sovereign MCP v{_SERVER_VERSION} · {ts} · {src_str}*"
+
+
+# Some MONDO terms are indexed in Open Targets only under their EFO
+# cross-reference (map_disease_drug_landscape retries under it).
+_DISEASE_NOT_IN_OPEN_TARGETS = (
+    "Open Targets has no disease with this ID. This is not evidence that the disease "
+    "has no associated targets: some MONDO terms are indexed there only under their "
+    "EFO cross-reference."
+)
 
 
 def _raise_tool_error(tool: str, exc: Exception) -> NoReturn:
@@ -734,6 +743,7 @@ async def get_disease_targets(params: DiseaseTargetsInput) -> str:
             targets = await ot.associated_targets(
                 params.disease_id,
                 limit=params.limit,
+                require_known=True,
             )
 
         filtered = [
@@ -753,6 +763,14 @@ async def get_disease_targets(params: DiseaseTargetsInput) -> str:
             indent=2,
         ) + _provenance(open_targets="OT-platform-live-release-unverified")
 
+    except DiseaseNotFoundError:
+        return json.dumps(
+            {
+                "status": "not_found",
+                "disease_id": params.disease_id,
+                "message": _DISEASE_NOT_IN_OPEN_TARGETS,
+            }
+        )
     except Exception as exc:
         logger.error("get_disease_targets_failed", disease=params.disease_id, error=str(exc))
         _raise_tool_error("get_disease_targets", exc)
@@ -1372,10 +1390,35 @@ async def compare_disease_target_overlap(params: DiseaseSimilarityInput) -> str:
     """
     try:
         async with OpenTargetsClient() as ot:
-            targets_a, targets_b = await asyncio.gather(
-                ot.associated_targets(params.mondo_id_a, limit=params.target_limit),
-                ot.associated_targets(params.mondo_id_b, limit=params.target_limit),
+            results = await asyncio.gather(
+                ot.associated_targets(
+                    params.mondo_id_a, limit=params.target_limit, require_known=True
+                ),
+                ot.associated_targets(
+                    params.mondo_id_b, limit=params.target_limit, require_known=True
+                ),
+                return_exceptions=True,
             )
+        for result in results:
+            if isinstance(result, BaseException) and not isinstance(result, DiseaseNotFoundError):
+                raise result
+        unknown = [
+            disease_id
+            for disease_id, result in zip((params.mondo_id_a, params.mondo_id_b), results)
+            if isinstance(result, DiseaseNotFoundError)
+        ]
+        if unknown:
+            # An overlap with a disease Open Targets does not hold is not zero.
+            return json.dumps(
+                {
+                    "status": "not_found",
+                    "disease_a": params.mondo_id_a,
+                    "disease_b": params.mondo_id_b,
+                    "not_in_open_targets": unknown,
+                    "message": _DISEASE_NOT_IN_OPEN_TARGETS,
+                }
+            )
+        targets_a, targets_b = (cast("list[TargetEvidenceScore]", result) for result in results)
 
         set_a = {t.target_ensembl_id: t for t in targets_a}
         set_b = {t.target_ensembl_id: t for t in targets_b}

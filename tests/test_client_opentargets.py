@@ -14,6 +14,7 @@ import respx
 
 from alphafold_sovereign.clients._base import UpstreamError
 from alphafold_sovereign.clients.opentargets import (
+    DiseaseNotFoundError,
     OpenTargetsClient,
     _observed_drug_count,
     _observed_score,
@@ -416,7 +417,9 @@ async def test_associated_targets_disease_null(respx_mock: respx.MockRouter) -> 
     )
     async with OpenTargetsClient() as client:
         scores = await client.associated_targets("MONDO:NONE")
-    assert scores == []
+        assert scores == []
+        with pytest.raises(DiseaseNotFoundError, match="Open Targets has no disease MONDO_NONE"):
+            await client.associated_targets("MONDO:NONE", require_known=True)
 
 
 async def test_associated_targets_clamps_limit(respx_mock: respx.MockRouter) -> None:

@@ -14,7 +14,7 @@ from fastmcp.exceptions import ToolError
 
 from alphafold_sovereign.clients import _base
 from alphafold_sovereign.clients.hpo import DiseaseByPhenotype
-from alphafold_sovereign.clients.opentargets import AmbiguousTargetError
+from alphafold_sovereign.clients.opentargets import AmbiguousTargetError, DiseaseNotFoundError
 from alphafold_sovereign.domain.disease import (
     DiseaseRecord,
     PathogenicityClass,
@@ -773,6 +773,26 @@ async def test_get_disease_targets_error(monkeypatch: pytest.MonkeyPatch) -> Non
 
     with pytest.raises(ToolError):
         await get_disease_targets(DiseaseTargetsInput(disease_id="MONDO:0001"))
+
+
+async def test_get_disease_targets_reports_an_unknown_disease_as_not_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mock_client = MagicMock()
+    mock_client.associated_targets = AsyncMock(
+        side_effect=DiseaseNotFoundError("Open Targets has no disease MONDO_9999999")
+    )
+    _patch_client_class(
+        monkeypatch, "alphafold_sovereign.tools.disease.OpenTargetsClient", mock_client
+    )
+
+    parsed = json.loads(await get_disease_targets(DiseaseTargetsInput(disease_id="MONDO:9999999")))
+
+    assert parsed["status"] == "not_found"
+    assert parsed["disease_id"] == "MONDO:9999999"
+    assert "not evidence that the disease has no associated targets" in parsed["message"]
+    assert "total_returned" not in parsed
+    assert mock_client.associated_targets.await_args.kwargs["require_known"] is True
 
 
 # ---------------------------------------------------------------------------
@@ -1805,6 +1825,63 @@ async def test_compare_disease_target_overlap_error(monkeypatch: pytest.MonkeyPa
     )
 
     with pytest.raises(ToolError):
+        await compare_disease_target_overlap(
+            DiseaseSimilarityInput(mondo_id_a="MONDO:0001", mondo_id_b="MONDO:0002")
+        )
+
+
+@pytest.mark.parametrize(
+    ("found_a", "found_b", "unknown"),
+    [
+        (False, True, ["MONDO:0001"]),
+        (True, False, ["MONDO:0002"]),
+        (False, False, ["MONDO:0001", "MONDO:0002"]),
+    ],
+)
+async def test_compare_disease_target_overlap_reports_an_unknown_disease(
+    monkeypatch: pytest.MonkeyPatch, found_a: bool, found_b: bool, unknown: list[str]
+) -> None:
+    """An overlap with a disease Open Targets does not hold is not a Jaccard of 0."""
+
+    def _answer(found: bool, disease_id: str) -> Any:
+        if found:
+            return [_evidence_score(ensembl_id="ENSG_X", gene="X", uniprot="PX")]
+        return DiseaseNotFoundError(f"Open Targets has no disease {disease_id}")
+
+    mock_client = MagicMock()
+    mock_client.associated_targets = AsyncMock(
+        side_effect=[_answer(found_a, "MONDO_0001"), _answer(found_b, "MONDO_0002")]
+    )
+    _patch_client_class(
+        monkeypatch, "alphafold_sovereign.tools.disease.OpenTargetsClient", mock_client
+    )
+
+    parsed = json.loads(
+        await compare_disease_target_overlap(
+            DiseaseSimilarityInput(mondo_id_a="MONDO:0001", mondo_id_b="MONDO:0002")
+        )
+    )
+
+    assert parsed["status"] == "not_found"
+    assert parsed["not_in_open_targets"] == unknown
+    assert "jaccard_similarity" not in parsed
+    assert all(
+        c.kwargs["require_known"] is True for c in mock_client.associated_targets.await_args_list
+    )
+
+
+async def test_compare_disease_target_overlap_failure_outranks_an_unknown_disease(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mock_client = MagicMock()
+    mock_client.associated_targets = AsyncMock(
+        side_effect=[DiseaseNotFoundError("no disease"), RuntimeError("ot down")]
+    )
+    _patch_client_class(
+        monkeypatch, "alphafold_sovereign.tools.disease.OpenTargetsClient", mock_client
+    )
+
+    with pytest.raises(ToolError, match="ot down"):
         await compare_disease_target_overlap(
             DiseaseSimilarityInput(mondo_id_a="MONDO:0001", mondo_id_b="MONDO:0002")
         )

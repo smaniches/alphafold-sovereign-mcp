@@ -98,13 +98,15 @@ false to true on
 
 ## Output changes after 1.6.0
 
-Three more tools reported `success` after a lookup had failed, and one of
-them also when its identifier did not resolve. The correction removed no
+Five more tools reported `success` with an empty result after a lookup had
+failed or when an identifier did not resolve. The correction removed no
 tool or parameter and changed no parameter's type, default or constraint.
-A `success` answer keeps every key it had; the `not_found` answer of
-`get_target_diseases` is new and has its own keys (`status`, `uniprot_id`,
-`message`), like the `not_found` answers of `lookup_disease` and
-`resolve_icd10_to_mondo`.
+A `success` answer keeps every key it had. The `not_found` answers of
+`get_target_diseases`, `get_disease_targets` and
+`compare_disease_target_overlap` are new and have their own keys
+(`status`, the identifiers asked about, `message`, and for the comparison
+`not_in_open_targets`), like the `not_found` answers of `lookup_disease`
+and `resolve_icd10_to_mondo`.
 
 | Tool | Field | In 1.6.0 | Afterwards |
 |---|---|---|---|
@@ -112,6 +114,8 @@ A `success` answer keeps every key it had; the `not_found` answer of
 | `get_gene_phenotype_profile` | provenance footer | always named HPO and gnomAD | names Ensembl, which resolves the symbol, and names HPO and gnomAD only when they were queried |
 | `phenotype_to_structures` | `status` | `success` whenever HPO answered, also when every later lookup had failed | `success`, `partial` when the lookups of some diseases failed, `error` when those of every annotated disease failed |
 | `get_target_diseases` | `status` | `success`, with `ensembl_id: ""`, `total_returned: 0` and no diseases, when Open Targets had no target for the UniProt accession, when the mapping was ambiguous, and when only the mapping request failed | `not_found`, with a `message` and without `total_returned` or `diseases`, when Open Targets has no target for the accession; a tool error when the mapping request failed or the mapping was ambiguous |
+| `get_disease_targets` | `status` | `success`, with `total_returned: 0` and no targets, when Open Targets had no disease with the ID | `not_found`, with a `message` and without `total_returned` or `targets` |
+| `compare_disease_target_overlap` | `status` | `success`, with a Jaccard similarity of 0 and no shared targets, when Open Targets had no disease with one or both IDs | `not_found`, with `not_in_open_targets` naming the ID or IDs, and without the overlap fields |
 
 A failed HPO request used to leave an empty `phenotypes` list, and a failed
 MONDO or Open Targets request used to drop its disease from `result`, in

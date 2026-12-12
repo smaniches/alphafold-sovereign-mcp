@@ -24,6 +24,15 @@ from alphafold_sovereign.domain.disease import TargetEvidenceScore
 logger = structlog.get_logger(__name__)
 
 
+class DiseaseNotFoundError(LookupError):
+    """Open Targets holds no disease record under the queried identifier.
+
+    Neither a failed request nor malformed content: the release has no such
+    ID. Raised only when the caller asks for it, because some callers treat
+    an empty page as the cue to retry under another identifier.
+    """
+
+
 class AmbiguousTargetError(ValueError):
     """More than one Open Targets target exactly matches the queried identifier.
 
@@ -280,6 +289,7 @@ class OpenTargetsClient(BaseAsyncClient):
         disease_id: str,
         *,
         limit: int = 20,
+        require_known: bool = False,
     ) -> list[TargetEvidenceScore]:
         """Return the top protein targets associated with a disease.
 
@@ -288,6 +298,9 @@ class OpenTargetsClient(BaseAsyncClient):
                 colon or underscore form, e.g. ``'MONDO:0007254'`` or
                 ``'MONDO_0007254'`` (breast carcinoma).
             limit: Maximum target associations to return.
+            require_known: Raise ``DiseaseNotFoundError`` when Open Targets
+                has no disease with this ID, instead of returning an empty
+                list that reads like a disease without associated targets.
 
         Returns:
             List of ``TargetEvidenceScore`` sorted by overall score descending.
@@ -304,7 +317,10 @@ class OpenTargetsClient(BaseAsyncClient):
             _DISEASE_TARGETS_QUERY,
             {"efoId": efo_id, "page": {"index": 0, "size": limit}},
         )
-        disease = data.get("disease") or {}
+        disease = data.get("disease")
+        if disease is None and require_known:
+            raise DiseaseNotFoundError(f"Open Targets has no disease {efo_id}")
+        disease = disease or {}
         disease_name: str = disease.get("name", "")
         rows = disease.get("associatedTargets", {}).get("rows", [])
         scores: list[TargetEvidenceScore] = []
