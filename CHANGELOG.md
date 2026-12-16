@@ -7,6 +7,14 @@ Versioning: [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.6.1](https://github.com/smaniches/alphafold-sovereign-mcp/compare/v1.6.0...v1.6.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* **ci:** synchronize ClusterFuzzLite requirements with uv.lock ([d69bb76](https://github.com/smaniches/alphafold-sovereign-mcp/commit/d69bb76eb0098d5843c2a193d8d019261e8959d9))
+* **security:** consolidate dependency patches and clarify RBM39 species ([e763e1c](https://github.com/smaniches/alphafold-sovereign-mcp/commit/e763e1ca58d8f06cf20b6d5d699159f588d9c23d))
+
 ## [1.6.0](https://github.com/smaniches/alphafold-sovereign-mcp/compare/v1.5.12...v1.6.0) (2026-11-11)
 
 
