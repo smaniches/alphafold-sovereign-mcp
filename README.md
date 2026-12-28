@@ -552,6 +552,12 @@ Full guide: [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ---
 
+## Support
+
+If this server saves you time, you can support it on [GitHub Sponsors](https://github.com/sponsors/smaniches), from $5 a month.
+
+---
+
 ## Citation
 
 Machine-readable metadata: [`CITATION.cff`](CITATION.cff) (GitHub
